@@ -42,3 +42,6 @@ docs/*
 
 # Local video production sources, audio stems, reviews and prompts
 /marketing/
+
+# Preserved signed application releases
+/dist/

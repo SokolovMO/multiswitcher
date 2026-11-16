@@ -67,6 +67,7 @@ final class SettingsManager: @unchecked Sendable {
         static let autoConvertOffered = "com.multiswitcher.autoConvertOffered"
         static let keySound = "com.multiswitcher.keySound"
         static let caretFlag = "com.multiswitcher.caretFlag"
+        static let notificationsEnabled = "com.multiswitcher.notificationsEnabled"
         static let secureInputNotice = "com.multiswitcher.secureInputNotice"
         static let hideMenuBarIcon = "com.multiswitcher.hideMenuBarIcon"
         static let deniedAppsAdded = "com.multiswitcher.deniedAppsAdded"
@@ -613,6 +614,11 @@ final class SettingsManager: @unchecked Sendable {
     /// issue #10: показывать буквенную метку раскладки у текстовой каретки (бета). По умолчанию ВЫКЛ.
     /// issue #27: показывать неактивирующую подсказку, когда защищённый ввод ставит на паузу.
     /// По умолчанию включено; можно отключить тем, кому она мешает.
+    var notificationsEnabled: Bool {
+        get { readBool(Keys.notificationsEnabled, default: true) }
+        set { write(newValue, forKey: Keys.notificationsEnabled) }
+    }
+
     var secureInputNoticeEnabled: Bool {
         get { readBool(Keys.secureInputNotice, default: true) }
         set { write(newValue, forKey: Keys.secureInputNotice) }

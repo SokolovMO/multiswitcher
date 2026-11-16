@@ -220,6 +220,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         secureNotice.onStatus = status
         learningNotice.onStatus = status
+        settingsController.onNotificationsChanged = { [weak self] in
+            guard !SettingsManager.shared.notificationsEnabled else { return }
+            self?.secureNotice.hide()
+            NativeSystemNoticeGateway.shared.clear()
+        }
         settingsController.onNotificationTestRequested = { [weak self] in
             self?.secureNotice.configureFromSettings()
         }

@@ -431,6 +431,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private var exceptionEditors: [ExceptionListEditor] = []
     private var learningListEditor: LearningListEditor?
     private var ruleEditor: UserRuleEditor?
+    private weak var secureNoticeControl: NSButton?
+    private weak var notificationTestControl: NSButton?
     private weak var notificationStatusLabel: NSTextField?
     private var notificationStatusMessage: String?
     private weak var profileRecoveryNoteLabel: NSTextField?
@@ -452,6 +454,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     var onHideIconChanged: ((Bool) -> Void)?
     var onWindowVisibilityChanged: ((Bool) -> Void)?
     var onPermissionsReviewRequested: (() -> Void)?
+    var onNotificationsChanged: (() -> Void)?
     var onNotificationTestRequested: (() -> Void)?
 
     func showWindow() {
@@ -1978,11 +1981,21 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         notificationControls.append(notificationHeading)
         y -= 28
 
+        let notificationsSwitch = GraphiteToggleButton(checkboxWithTitle: L10n.settingsNotifications,
+                                                       target: self, action: #selector(notificationsChanged))
+        notificationsSwitch.frame = NSRect(x: 20, y: y, width: 420, height: 28)
+        notificationsSwitch.state = SettingsManager.shared.notificationsEnabled ? .on : .off
+        view.addSubview(notificationsSwitch)
+        notificationControls.append(notificationsSwitch)
+        y -= 32
+
         // Native system warnings. Missing permission remains visible here and in the menu.
         let secureNoticeCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsSecureNotice,
                                             target: self, action: #selector(secureNoticeChanged))
         secureNoticeCheckbox.frame = NSRect(x: 20, y: y, width: 420, height: 22)
         secureNoticeCheckbox.state = SettingsManager.shared.secureInputNoticeEnabled ? .on : .off
+        secureNoticeCheckbox.isEnabled = SettingsManager.shared.notificationsEnabled
+        secureNoticeControl = secureNoticeCheckbox
         view.addSubview(secureNoticeCheckbox)
         notificationControls.append(secureNoticeCheckbox)
         y -= 32
@@ -1997,6 +2010,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         y -= 44
 
         let testNotice = NSButton(title: L10n.noticeTest, target: self, action: #selector(testNotification))
+        testNotice.isEnabled = SettingsManager.shared.notificationsEnabled
+        notificationTestControl = testNotice
         testNotice.bezelStyle = .rounded
         testNotice.frame = NSRect(x: 20, y: y, width: 240, height: 28)
         testNotice.sizeToFit()
@@ -2757,6 +2772,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
     @objc private func convertWholeLineChanged(_ sender: NSButton) {
         SettingsManager.shared.convertWholeLine = sender.state == .on
+    }
+
+    @objc private func notificationsChanged(_ sender: NSButton) {
+        SettingsManager.shared.notificationsEnabled = sender.state == .on
+        secureNoticeControl?.isEnabled = sender.state == .on
+        notificationTestControl?.isEnabled = sender.state == .on
+        onNotificationsChanged?()
     }
 
     @objc private func secureNoticeChanged(_ sender: NSButton) {

@@ -211,6 +211,17 @@ private final class TestNoticeGateway: SystemNoticeGateway {
             precondition(latest.identifier == "com.multiswitcher.feedback" && latest.content.sound == nil && latest.content.categoryIdentifier.isEmpty,
                          "learning feedback is noisy, uncoalesced or routes to Secure Input help")
         }
+        let beforeDisabled = gateway.submitted.count
+        let permissionRequestsBeforeDisabled = gateway.permissionRequests
+        SettingsManager.shared.notificationsEnabled = false
+        notice.show(title: "Disabled", body: "must not be sent")
+        notice.configureFromSettings()
+        learning.show(title: "Disabled", body: "must not be sent", near: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(gateway.submitted.count == beforeDisabled && gateway.permissionRequests == permissionRequestsBeforeDisabled,
+                     "global notifications switch did not suppress warnings, feedback and tests")
+        precondition(!notice.isDelivering && !learning.isDelivering)
+        SettingsManager.shared.notificationsEnabled = true
         SettingsManager.shared.interfaceLanguage = "ru"
         L10n.reloadLanguage()
         precondition(L10n.commonOkay == "понятно", "Russian dialogs fall back to English OK")

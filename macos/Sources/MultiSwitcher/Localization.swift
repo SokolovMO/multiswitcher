@@ -131,6 +131,7 @@ enum L10n {
     static var settingsAutoDetect: String { s("settings.autoDetect") }
     static var settingsDebugLog: String { s("settings.debugLog") }
     static var settingsDebugLogHint: String { s("settings.debugLog.hint") }
+    static var settingsNotifications: String { s("settings.notifications") }
     static var settingsSecureNotice: String { s("settings.secureNotice") }
     static var settingsHideIcon: String { s("settings.hideIcon") }
     static var settingsHideIconHint: String { s("settings.hideIcon.hint") }
@@ -694,6 +695,7 @@ enum L10n {
             "settings.autoDetect": "Auto-detect",
             "settings.debugLog": "Debug logging",
             "settings.debugLog.hint": "Detailed logs are off by default. Enable them only while reproducing a problem, then turn them off. Typed text is not recorded.",
+            "settings.notifications": "Show notifications",
             "settings.secureNotice": "Show the Secure Input notice",
             "settings.hideIcon": "Hide the menu bar icon",
             "settings.hideIcon.hint": "To open Settings or bring the icon back, just launch MultiSwitcher again (Applications or Spotlight).",
@@ -1007,6 +1009,7 @@ enum L10n {
             "settings.autoDetect": "Автоопределение",
             "settings.debugLog": "Режим отладки",
             "settings.debugLog.hint": "Подробный журнал по умолчанию выключен. Включайте его только на время воспроизведения ошибки и выключайте после проверки. Набранный текст не записывается.",
+            "settings.notifications": "Показывать уведомления",
             "settings.secureNotice": "Показывать подсказку о защищённом вводе",
             "settings.hideIcon": "Скрывать иконку в меню-баре",
             "settings.hideIcon.hint": "Чтобы открыть настройки или вернуть иконку, просто запустите MultiSwitcher ещё раз («Программы» или Spotlight).",

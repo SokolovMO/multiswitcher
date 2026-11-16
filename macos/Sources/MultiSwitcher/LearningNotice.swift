@@ -15,6 +15,7 @@ final class LearningNotice {
     }
 
     func show(title: String, body: String, near button: NSStatusBarButton?) {
+        guard SettingsManager.shared.notificationsEnabled else { return }
         pendingNotice = (title, body)
         guard !isDelivering else { return }
         isDelivering = true
@@ -25,6 +26,7 @@ final class LearningNotice {
             while let message = self.pendingNotice {
                 self.pendingNotice = nil
                 let permission = await self.gateway.authorization()
+                guard SettingsManager.shared.notificationsEnabled else { continue }
                 guard self.pendingNotice == nil else { continue }
                 guard permission == .authorized || permission == .provisional else {
                     self.onStatus?(SecureInputNotice.status(for: permission))

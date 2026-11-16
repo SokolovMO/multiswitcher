@@ -36,12 +36,19 @@ final class NativeSystemNoticeGateway: NSObject, SystemNoticeGateway, UNUserNoti
     }
 
     func submit(_ request: UNNotificationRequest) async throws {
+        guard SettingsManager.shared.notificationsEnabled else { return }
         let details = UNNotificationAction(identifier: Self.detailsAction, title: L10n.noticeDetails,
                                            options: [.foreground])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.category, actions: [details], intentIdentifiers: [])
         ])
         try await center.add(request)
+        if !SettingsManager.shared.notificationsEnabled { remove(request.identifier) }
+    }
+
+    func clear() {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
     }
 
     func remove(_ identifier: String) {
@@ -52,6 +59,7 @@ final class NativeSystemNoticeGateway: NSObject, SystemNoticeGateway, UNUserNoti
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completion: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        guard SettingsManager.shared.notificationsEnabled else { completion([]); return }
         center.getNotificationSettings { settings in
             completion(Self.presentationOptions(alertStyle: settings.alertStyle))
         }
@@ -115,6 +123,7 @@ final class SecureInputNotice {
 
     func show(title: String, body: String) {
         hide()
+        guard SettingsManager.shared.notificationsEnabled else { return }
         let identifier = "com.multiswitcher.secure-input.\(UUID().uuidString)"
         requestID = identifier
         isDelivering = true
@@ -152,6 +161,7 @@ final class SecureInputNotice {
 
     /// Explicit user action: request permission if needed, then send a quiet test.
     func configureFromSettings() {
+        guard SettingsManager.shared.notificationsEnabled else { return }
         Task { [weak self] in
             guard let self else { return }
             let permission = await self.gateway.authorization()

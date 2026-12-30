@@ -348,6 +348,14 @@ import MultiSwitcherCore
                 focused.keyDown(with: key(125))
                 check(focused.selectedRow == 1, "Down did not work immediately after opening Learning")
             }
+            let advanced = all(settingsWindow.contentView!).compactMap { $0 as? NSButton }
+                .first { $0.title == L10n.settingsTabAdvanced }!
+            advanced.performClick(nil)
+            try? await Task.sleep(for: .milliseconds(300))
+            if let responder = settingsWindow.firstResponder as? NSView {
+                check(responder.window === settingsWindow && !responder.isHiddenOrHasHiddenAncestor
+                      && !responder.visibleRect.isEmpty, "Learning → Advanced left keyboard focus offscreen")
+            }
             let navigation = all(settingsWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "оформление" || $0.title == "appearance" }!
             navigation.performClick(nil)
             try? await Task.sleep(for: .milliseconds(300))

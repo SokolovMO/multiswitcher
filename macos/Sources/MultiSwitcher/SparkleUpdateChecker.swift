@@ -39,7 +39,11 @@ enum UpdateChecker {
             @MainActor func buttons(_ view: NSView) -> [NSButton] {
                 (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
             }
-            guard let button = buttons(root).first else { fatalError("Sparkle action missing") }
+            // The first button may be a window accessory. Inspect the action
+            // exposed by the bundled Sparkle driver, independent of view order.
+            guard let button = buttons(root).first(where: {
+                $0.accessibilityIdentifier() == "SUStatusInstallAndRelaunch"
+            }) else { fatalError("Sparkle install action missing") }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             let framework = Bundle(for: SPUStandardUserDriver.self)

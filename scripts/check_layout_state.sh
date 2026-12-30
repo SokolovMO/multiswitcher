@@ -19,5 +19,6 @@ with (root/'runtime.log').open('w') as log:
     subprocess.run([str(app/'Contents/MacOS/MultiSwitcher')],env=env,stdout=log,stderr=log,timeout=90,check=True)
 report=json.loads((root/'profile/native-results.json').read_text())
 assert report['cycles']==100 and report['failures']==[] and not report['trackingAfterClose'],report
-print('Native NSMenu: 100 state cycles passed; evidence:',root)
+assert len(report['pageTransitions']) == 5 and all(case['passed'] for case in report['pageTransitions']),report
+print('Native NSMenu: 100 state cycles and 5 page transitions passed; evidence:',root)
 CHECK

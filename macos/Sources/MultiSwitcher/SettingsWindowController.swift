@@ -794,7 +794,17 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             self.settingsTabView?.selectedTabViewItem?.view?.layoutSubtreeIfNeeded()
             self.updateDocumentSize()
             self.scrollPaneToTop()
+            self.restoreVisibleFocus()
         }
+    }
+
+    /// AppKit may pick the first editable field deep inside the new tab.
+    /// Returning the scroll document to its top must not leave typing offscreen.
+    private func restoreVisibleFocus() {
+        guard let window, window.attachedSheet == nil,
+              let view = window.firstResponder as? NSView,
+              view.window !== window || view.isHiddenOrHasHiddenAncestor || view.visibleRect.isEmpty else { return }
+        ecosystemHost?.focusSelectedRow()
     }
 
     private func scrollPaneToTop() {
@@ -1006,6 +1016,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             scrollPaneToTop()
             scrollPaneToTopAfterLayout()
             if index == Tab.learning.rawValue { learningListEditor?.focusList() }
+            restoreVisibleFocus()
         }
         InterfaceMotion.showPage(tab, direction: index - previous, animated: animate)
     }

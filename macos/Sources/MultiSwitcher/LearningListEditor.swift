@@ -301,7 +301,7 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
             onShowRule?(entry.word)
         } else if isManualCandidate(entry) {
             if SettingsManager.shared.confirmManualLearningCandidate(entry.word) {
-                reloadFromStore()
+                NotificationCenter.default.post(name: .multiSwitcherLearningDidChange, object: nil)
             }
         }
     }
@@ -396,8 +396,8 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
             detail: words.count > 1 ? words.prefix(8).joined(separator: ", ") + (words.count > 8 ? ", …" : "") : "",
             russian: L10n.languageCode == "ru") { [weak self] in
                 _ = try SettingsManager.shared.forgetLearnedWords(words)
+                NotificationCenter.default.post(name: .multiSwitcherLearningDidChange, object: nil)
                 guard let self else { return }
-                self.reloadFromStore()
                 // A button/sheet can own focus after deletion. Keep the replacement
                 // selection ready for arrows and Delete without another click.
                 self.table.window?.makeFirstResponder(self.table)
@@ -408,7 +408,7 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
         let words = selectedEntries().filter(isManualCandidate).map(\.word)
         guard !words.isEmpty,
               SettingsManager.shared.confirmManualLearningCandidates(words) > 0 else { return }
-        reloadFromStore()
+        NotificationCenter.default.post(name: .multiSwitcherLearningDidChange, object: nil)
     }
 
     func exerciseForReview() -> Bool {

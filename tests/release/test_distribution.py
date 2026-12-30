@@ -3,6 +3,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +16,7 @@ sys.path.insert(0, str(scripts))
 from build_release import feed, key_material, release_url, sign
 from publish_release import verify
 
-SPARKLE = Path('/tmp/multiswitcher-sparkle-2.10.0')
+SPARKLE = Path(os.environ.get('MULTISWITCHER_SPARKLE_DEST', '/tmp/multiswitcher-sparkle-2.10.0'))
 
 
 class DistributionTests(unittest.TestCase):

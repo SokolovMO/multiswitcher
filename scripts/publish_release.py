@@ -1,4 +1,4 @@
-"""Publish a verified static MultiSwitcher release to Vyrex. No proxy restart."""
+"""Publish a verified static MultiSwitcher release to Beget. No proxy restart."""
 import argparse
 import hashlib
 import json
@@ -34,8 +34,18 @@ for name, expected in CHECKSUMS.items():
     src = stage / name
     if hashlib.sha256(src.read_bytes()).hexdigest() != expected:
         raise SystemExit('Beget mirror checksum mismatch: ' + name)
+    target = dst / name
+    if target.is_symlink() or (target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() != expected):
+        raise SystemExit('Refusing to overwrite an immutable mirror file: ' + name)
+for name in CHECKSUMS:
+    src = stage / name
     src.chmod(0o644)
-    os.replace(src, dst / name)
+    target = dst / name
+    if not target.exists():
+        os.link(src, target)
+    if target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != CHECKSUMS[name]:
+        raise SystemExit('Unexpected mirror file: ' + name)
+    src.unlink()
 stage.rmdir()
 print('Synced to Beget mirror:', len(CHECKSUMS), 'files')
 '''
@@ -99,6 +109,7 @@ def main():
     directory = args.directory.resolve()
     manifest = verify(directory, args.seed, args.sparkle)
     identity = f"build-{int(manifest['build'])}-{manifest['sha256'][:16]}"
+    digests = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir()}
     incoming = BASE + '/incoming-' + uuid.uuid4().hex
     subprocess.run(['ssh', REMOTE, 'mkdir', '-p', incoming], check=True)
     subprocess.run(['rsync', '-rt', str(directory) + '/', REMOTE + ':' + incoming + '/'], check=True)
@@ -110,6 +121,10 @@ root = Path('/var/www/multiswitcher')
 with (root / '.publish.lock').open('w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     incoming = Path(INCOMING)
+    if any(p.is_symlink() or not p.is_file() for p in incoming.iterdir()):
+        raise SystemExit('Unexpected staging entry')
+    if {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in incoming.iterdir()} != DIGESTS:
+        raise SystemExit('Staged distribution differs from verified release')
     manifest = json.loads((incoming / 'latest.json').read_text())
     for line in (incoming / 'SHA256SUMS').read_text().splitlines():
         digest, name = line.split('  ', 1)
@@ -127,6 +142,8 @@ with (root / '.publish.lock').open('w') as lock:
     old = current.resolve() if current.is_symlink() else None
     if old:
         previous = json.loads((old / 'latest.json').read_text())
+        if previous['updater_public_key'] != manifest['updater_public_key']:
+            raise SystemExit('Unexpected Sparkle key change')
         if int(previous['build']) >= int(manifest['build']):
             raise SystemExit('Build number must increase')
         # Old ZIP/source links remain available after the directory switch.
@@ -151,7 +168,7 @@ with (root / '.publish.lock').open('w') as lock:
 '''
     if not args.skip_beget_mirror:
         sync_beget_mirror(directory, manifest)
-    program = 'INCOMING = ' + repr(incoming) + '\nIDENTITY = ' + repr(identity) + '\n' + program
+    program = 'DIGESTS = ' + repr(digests) + '\nINCOMING = ' + repr(incoming) + '\nIDENTITY = ' + repr(identity) + '\n' + program
     subprocess.run(['ssh', REMOTE, 'python3', '-'], input=program, text=True, check=True)
     print(URL)
 

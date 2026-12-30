@@ -440,6 +440,16 @@ enum L10n {
     static var settingsSubtitleRules: String { s("settings.subtitle.rules") }
     static var settingsSubtitleLearning: String { s("settings.subtitle.learning") }
     static var settingsSubtitleAdvanced: String { s("settings.subtitle.advanced") }
+    static var motionTitle: String { s("settings.motionTitle") }
+    static var motionHint: String { s("settings.motionHint") }
+    static var motionSystemHint: String { s("settings.motionSystemHint") }
+    static var lightThemeAction: String { s("settings.lightThemeAction") }
+    static var darkThemeAction: String { s("settings.darkThemeAction") }
+    static var systemThemeAction: String { s("settings.systemThemeAction") }
+    static var resetLayoutsQuestion: String { s("settings.resetLayoutsQuestion") }
+    static var resetLayoutsDetail: String { s("settings.resetLayoutsDetail") }
+    static var resetLayoutsFailed: String { s("settings.resetLayoutsFailed") }
+    static var resetLayoutsRetry: String { s("settings.resetLayoutsRetry") }
     static var settingsSubtitleAppearance: String { s("settings.subtitle.appearance") }
     static var settingsSubtitleAbout: String { s("settings.subtitle.about") }
 
@@ -548,7 +558,7 @@ enum L10n {
             "settings.permissions.ready": "macOS permissions are ready for keyboard conversion.",
             "settings.permissions.missing": "Keyboard conversion and shortcuts are paused. Not enabled: %@. You can set them up later.",
             "settings.permissions.review": "Setup Guide…",
-            "settings.trigger": "Trigger",
+            "settings.trigger": "Convert text",
             "settings.triggerRightOnly": "Right key only",
             "settings.triggerDoubleTap": "Double tap",
             "settings.triggerHint": "Tap the chosen key by itself, without other keys.",
@@ -781,7 +791,7 @@ enum L10n {
             "settings.quit": "Quit MultiSwitcher",
             "settings.showLog": "Show Log File",
             "settings.sendLog": "Send Log",
-            "settings.hotkey": "Tap the trigger key alone — converts the last word (or selected text). Double tap — reverse.",
+            "settings.hotkey": "Press the selected shortcut to convert the last word or the selected text.",
             "settings.language": "Interface language:",
             "settings.languageAuto": "System default",
             "settings.perAppLayout": "Remember layout per application",
@@ -867,7 +877,17 @@ enum L10n {
             "settings.subtitle.rules": "Explicit exceptions, forced conversions and replacements",
             "settings.subtitle.learning": "Review candidates and learned word exclusions",
             "settings.subtitle.advanced": "Selection mode, notifications, dictionaries and diagnostics",
-            "settings.subtitle.appearance": "Light, graphite and nothing extra",
+            "settings.motionTitle": "Animate transitions",
+            "settings.motionHint": "Smooth transitions between sections, sidebar views and setup steps.",
+            "settings.motionSystemHint": "Reduce Motion is on in macOS. Transitions are off.",
+            "settings.lightThemeAction": "Switch to light appearance",
+            "settings.darkThemeAction": "Switch to dark appearance",
+            "settings.systemThemeAction": "Use system appearance",
+            "settings.resetLayoutsQuestion": "Reset remembered keyboard layouts?",
+            "settings.resetLayoutsDetail": "MultiSwitcher will learn your last layout for each app again. Pinned layouts will stay in place.",
+            "settings.resetLayoutsFailed": "Could not reset layouts",
+            "settings.resetLayoutsRetry": "Check free disk space and write access to your profile, then try again.",
+            "settings.subtitle.appearance": "Theme, motion and language",
             "settings.subtitle.about": "A helper for keyboard layouts and text correction",
         ],
 
@@ -917,19 +937,19 @@ enum L10n {
             "settings.tab.advanced": "Расширенные",
             "settings.autoSwitch": "Включить MultiSwitcher",
             "settings.permissions.status": "Разрешения macOS",
-            "settings.permissions.ready": "Разрешения macOS готовы для автопереключения.",
+            "settings.permissions.ready": "Есть доступ к клавиатуре и замене текста.",
             "settings.permissions.missing": "Клавиатурная конвертация и сочетания приостановлены. Не включено: %@. Настроить можно позже.",
             "settings.permissions.review": "Инструкция…",
-            "settings.trigger": "Триггер",
+            "settings.trigger": "Исправить текст",
             "settings.triggerRightOnly": "Только правая клавиша",
-            "settings.triggerDoubleTap": "Двойной тап",
+            "settings.triggerDoubleTap": "Двойное нажатие",
             "settings.triggerHint": "Нажимайте выбранную клавишу отдельно, без других клавиш.",
             "menu.autoConvert": "Автоматическая конверсия",
             "menu.pausedMissingPermissions": "пауза — нужны разрешения",
             "menu.keySound": "Звук раскладки",
             "menu.caretFlag": "Индикатор у курсора",
-            "settings.switchHotkey": "Хоткей смены раскладки",
-            "settings.caseHotkey": "Хоткей смены регистра",
+            "settings.switchHotkey": "Смена раскладки",
+            "settings.caseHotkey": "Смена регистра",
             "settings.switchHotkey.off": "Выключен",
             "settings.switchHotkey.busy": " — уже используется",
             "settings.caretFlag": "Показывать индикатор раскладки у курсора",
@@ -1153,7 +1173,7 @@ enum L10n {
             "settings.quit": "Завершить MultiSwitcher",
             "settings.showLog": "Показать файл лога",
             "settings.sendLog": "Отправить лог",
-            "settings.hotkey": "Тап клавиши-триггера — конвертирует последнее слово (или выделенный текст). Двойной тап — обратно.",
+            "settings.hotkey": "Нажмите выбранную клавишу, чтобы исправить последнее слово или выделенный текст.",
             "settings.language": "Язык интерфейса:",
             "settings.languageAuto": "Системный",
             "settings.perAppLayout": "Запоминать раскладку для каждого приложения",
@@ -1239,7 +1259,17 @@ enum L10n {
             "settings.subtitle.rules": "Явные исключения, принудительная конверсия и замены",
             "settings.subtitle.learning": "Кандидаты на исключение и выученные слова",
             "settings.subtitle.advanced": "Режим выделения, уведомления, словари и диагностика",
-            "settings.subtitle.appearance": "Свет, графит и ничего лишнего",
+            "settings.motionTitle": "Анимации интерфейса",
+            "settings.motionHint": "Плавные переходы между разделами, при сворачивании панели и настройке доступа.",
+            "settings.motionSystemHint": "В macOS включено уменьшение движения. Переходы отключены.",
+            "settings.lightThemeAction": "Включить светлую тему",
+            "settings.darkThemeAction": "Включить тёмную тему",
+            "settings.systemThemeAction": "Использовать системную тему",
+            "settings.resetLayoutsQuestion": "Сбросить запомненные раскладки?",
+            "settings.resetLayoutsDetail": "MultiSwitcher начнёт заново запоминать раскладку для каждого приложения. Закреплённые раскладки сохранятся.",
+            "settings.resetLayoutsFailed": "Не удалось сбросить раскладки",
+            "settings.resetLayoutsRetry": "Проверьте свободное место и доступ к папке профиля, затем повторите попытку.",
+            "settings.subtitle.appearance": "Тема, анимации и язык приложения",
             "settings.subtitle.about": "Помощник для раскладки и исправления текста",
         ],
 

@@ -2,6 +2,41 @@ import AppKit
 import MultiSwitcherCore
 
 @main struct InteractionChecks {
+    @MainActor private static func checkRuleDeletion(in store: ProfileStore) throws {
+        let selected = ProfileRule(pattern: "Example")
+        let disabled = ProfileRule(pattern: "Example", enabled: false)
+        let sensitive = ProfileRule(pattern: "Example", caseSensitive: true)
+        let prefix = ProfileRule(pattern: "legacy", match: .prefix)
+        let deniedKey = ProfileRuleMaintenance.deniedWordsSettingKey
+        let alwaysKey = ProfileRuleMaintenance.alwaysConvertWordsSettingKey
+        let defaults = SettingsManager.interfaceDefaults
+        let previous = defaults.object(forKey: alwaysKey)
+        defer { defaults.set(previous, forKey: alwaysKey) }
+        defaults.set(["fallback"], forKey: alwaysKey)
+        try store.update { profile in
+            profile.rules = [selected, disabled, sensitive, prefix]
+            profile.settings[deniedKey] = .strings(["legacy", "retained"])
+            profile.settings.removeValue(forKey: alwaysKey)
+        }
+        let settings = SettingsManager.shared
+        let legacyRows = settings.userRules.filter {
+            $0.match == .exact && ($0.pattern == "legacy" || $0.pattern == "fallback")
+        }
+        precondition(legacyRows.count == 2, "missing profile or defaults legacy rule")
+        let deleted = try settings.deleteRules([selected, prefix])
+        precondition(deleted && store.current.rules == [disabled, sensitive],
+                     "deleting a rule removed another identity with different flags")
+        precondition(settings.userRules.contains { $0.pattern == "legacy" && $0.match == .exact },
+                     "deleting a prefix also removed a legacy exact rule")
+        // Keep the original synthetic IDs across a snapshot rebuild.
+        let deletedLegacy = try settings.deleteRules(legacyRows)
+        let persisted = ProfileStore(rootURL: store.rootURL).current
+        precondition(deletedLegacy && persisted.rules == [disabled, sensitive]
+                     && persisted.settings[deniedKey] == .strings(["retained"])
+                     && persisted.settings[alwaysKey] == .strings([]),
+                     "legacy deletion did not persist just the selected words")
+    }
+
     @MainActor static func main() {
         precondition(MultiAuditEnvironment.root != nil, "isolated data root required")
         let app = NSApplication.shared
@@ -111,7 +146,7 @@ import MultiSwitcherCore
             table.keyDown(with: key(51))
             await pause()
             check(window.attachedSheet != nil, "delete did not request confirmation")
-            if let sheet = window.attachedSheet { app.endSheet(sheet, returnCode: NSApplication.ModalResponse.alertSecondButtonReturn.rawValue) }
+            if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
             await pause()
             check(store.current.learning.count == 3, "cancel deleted data")
             MultiDeletionConfirmation.setEnabled(false, defaults: defaults)
@@ -186,10 +221,22 @@ import MultiSwitcherCore
             try? await Task.sleep(for: .milliseconds(250))
             check(store.current.learning.isEmpty && window.attachedSheet == nil, "bulk confirmation did not remove the entire selection at once")
             MultiDeletionConfirmation.setEnabled(false, defaults: defaults)
+            // Both editors stay alive when switching pages. A change in Learning must
+            // refresh the Rules table even if the user never reopens Settings.
+            let originalRuleCount = ruleTable.numberOfRows
             try! store.update { profile in
-                profile.learning = ["remaining", "second"].map { LearningEntry(word: $0, cancellationCount: 1, origin: .local) }
+                profile.learning = ["alpha", "beta"].map {
+                    LearningEntry(word: $0, cancellationCount: 0, origin: .local,
+                                  manualRoundTripCount: LearningEngine.requiredManualRoundTrips)
+                }
+                PerAppLayoutMemory.remember("com.apple.keylayout.US", for: "com.example.test", in: &profile)
             }
             editor.reloadFromStore()
+            let confirm = all(root).compactMap { $0 as? NSButton }.first { $0.title == L10n.learningConfirmManual }!
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            confirm.performClick(nil)
+            check(table.numberOfRows == 1 && ruleTable.numberOfRows == originalRuleCount + 1,
+                  "confirming a candidate did not refresh Learning and Rules together")
             // A failed write must propagate and preserve the cached model.
             let expected = store.current
             try! FileManager.default.removeItem(at: store.profileURL)
@@ -198,12 +245,43 @@ import MultiSwitcherCore
                 _ = try SettingsManager.shared.forgetLearnedWords(expected.learning.map(\.word))
                 preconditionFailure("save failure was swallowed")
             } catch { check(store.current == expected, "failed write changed the model") }
+            check(SettingsManager.shared.confirmManualLearningCandidates(["beta"]) == 0,
+                  "failed confirmation reported success")
+            check(!SettingsManager.shared.undoLearnedExclusion("alpha"), "failed undo reported success")
+            check(!SettingsManager.shared.clearRememberedLayouts(), "failed layout reset reported success")
+            check(store.current == expected, "failed operations changed the profile")
             try! FileManager.default.removeItem(at: store.profileURL)
-            try! store.update { $0 = expected }
+            let filter = all(root).compactMap { $0 as? GraphitePopUpButton }.first!
+            filter.selectItem(at: 1)
+            _ = app.sendAction(filter.action!, to: filter.target, from: filter)
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            forget.performClick(nil)
+            check(table.numberOfRows == 0 && ruleTable.numberOfRows == originalRuleCount,
+                  "forgetting an exclusion did not remove it from both editors")
+            withExtendedLifetime(ruleEditor) {}
+            filter.selectItem(at: 0)
+            _ = app.sendAction(filter.action!, to: filter.target, from: filter)
+            try! store.update { profile in
+                profile.learning = ["remaining", "second"].map { LearningEntry(word: $0, cancellationCount: 1, origin: .local) }
+                PerAppLayoutMemory.clearRemembered(in: &profile)
+            }
+            editor.reloadFromStore()
             let settings = SettingsWindowController()
             settings.showWindow()
             await pause()
             let settingsWindow = app.windows.first { $0 !== window && $0.isVisible }!
+            let initialViews = all(settingsWindow.contentView!)
+            let quick = initialViews.first { $0.identifier?.rawValue == "settings.quickTheme" } as! NSButton
+            check(abs(quick.frame.maxX - quick.superview!.bounds.maxX) < 1 &&
+                  quick.superview!.bounds.width > 400, "theme button did not stay on the trailing edge")
+            check(quick.accessibilityLabel()?.isEmpty == false, "missing accessible theme action")
+            let previousTheme = quick.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            quick.performClick(nil)
+            await pause()
+            check(previousTheme != quick.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), "theme did not change")
+            let systemAction = quick.menu!.items.first!
+            _ = app.sendAction(systemAction.action!, to: systemAction.target, from: systemAction)
+            check(DesignTheme.shared.preference == .system, "system appearance did not restore")
             let about = all(settingsWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "о приложении" || $0.title == "about" }!
             about.performClick(nil)
             try? await Task.sleep(for: .milliseconds(300))
@@ -274,6 +352,17 @@ import MultiSwitcherCore
             navigation.performClick(nil)
             try? await Task.sleep(for: .milliseconds(300))
             let views = all(settingsWindow.contentView!)
+            let motion = views.first { $0.identifier?.rawValue == "settings.motion" } as! GraphiteToggleButton
+            let tab = views.compactMap { $0 as? NSTabView }.first!
+            motion.performClick(nil)
+            check(InterfaceMotion.disabled && DesignPalette.reducedMotion, "app motion preference ignored")
+            about.performClick(nil)
+            check(tab.selectedTabViewItem?.label == L10n.settingsTabAbout &&
+                  tab.layer?.animation(forKey: InterfaceMotion.pageKey) == nil, "motion-off navigation was deferred")
+            navigation.performClick(nil)
+            motion.performClick(nil)
+            check(!InterfaceMotion.disabled && DesignPalette.reducedMotion == MultiMotion.reduced,
+                  "app preference overrode system Reduce Motion")
             let themes = views.compactMap { $0 as? NSButton }.filter { String(describing: type(of: $0)) == "SettingsThemeChoice" }
             check(themes.count == 3, "missing theme controls")
             for button in themes {
@@ -303,7 +392,21 @@ import MultiSwitcherCore
             // Regression A2: clearing remembered per-app layouts must preserve pinned layouts.
             SettingsManager.shared.rememberLayout("com.apple.keylayout.US", for: "com.example.remembered")
             SettingsManager.shared.pinLayout("com.apple.keylayout.Russian", for: "com.example.pinned")
-            SettingsManager.shared.clearRememberedLayouts()
+            settings.showWindow()
+            let general = all(settingsWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == L10n.settingsTabGeneral }!
+            general.performClick(nil)
+            let reset = all(settingsWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == L10n.settingsPerAppReset }!
+            reset.performClick(nil)
+            await pause()
+            check(settingsWindow.attachedSheet != nil, "layout reset skipped confirmation")
+            settingsWindow.endSheet(settingsWindow.attachedSheet!, returnCode: .alertSecondButtonReturn)
+            try? await Task.sleep(for: .milliseconds(300))
+            check(!SettingsManager.shared.rememberedLayoutsByApp.isEmpty, "cancel removed layouts")
+            reset.performClick(nil)
+            await pause()
+            settingsWindow.endSheet(settingsWindow.attachedSheet!, returnCode: .alertFirstButtonReturn)
+            try? await Task.sleep(for: .milliseconds(300))
+            check(!reset.isEnabled, "reset stayed active after clearing layouts")
             check(SettingsManager.shared.rememberedLayoutsByApp.isEmpty, "clearRememberedLayouts did not clear remembered layouts")
             check(SettingsManager.shared.pinnedLayoutsByApp["com.example.pinned"] == "com.apple.keylayout.Russian", "clearRememberedLayouts wiped pinned layouts")
             // Regression A6: undoing a specific learned word must not remove a newer learned exclusion.
@@ -339,6 +442,7 @@ import MultiSwitcherCore
             check(help.window?.title == L10n.helpWindowTitle && help.window?.title != ruHelpTitle, "open Help window did not update localization live")
             help.window?.close()
             SettingsManager.shared.interfaceLanguage = originalLanguage
+            try! checkRuleDeletion(in: store)
             print("InteractionChecks PASS: selection, bulk deletion, focus, disclosure opening/closing/reversal/resize, save failure, 100 refreshes, theme actions and QA regressions")
             app.terminate(nil)
         }

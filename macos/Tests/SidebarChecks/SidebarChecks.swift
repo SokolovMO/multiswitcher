@@ -14,9 +14,11 @@ import AppKit
             check(rect.minX >= 9 && rect.maxX <= 27, "compact icon slot overflow")
         }
         let host = MultiSidebarHost(detail: NSView())
-        host.configure(appName: "multiswitcher", items: (0..<7).map {
+        let items = (0..<7).map {
             MultiNavigationItem(id: String($0), title: "navigation \($0)", symbol: "gearshape.2")
-        }, selected: "0")
+        }
+        host.configure(appName: "multiswitcher", items: items, selected: "0")
+        check(host.reviewSelectionY == 0 && !host.isAnimating, "first selection must not animate")
         let window = MultiBoundedWindow(contentRect: NSRect(x: 120, y: 120, width: 857, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.contentView = host
         MultiWindowPolicy.configure(window, minimum: MultiInterfaceMetrics.switcherMinimum, maximum: MultiInterfaceMetrics.switcherMaximum)
@@ -38,7 +40,7 @@ import AppKit
         check(boundedContent.width <= MultiInterfaceMetrics.switcherMaximum.width, "native resize delegate width is unbounded")
         check(boundedContent.height <= 800, "native resize delegate height is unbounded")
         window.makeKeyAndOrderFront(nil)
-        Task { @MainActor in
+        Task { @MainActor [host] in
             window.setContentSize(NSSize(width: 857, height: 600))
             try? await Task.sleep(for: .milliseconds(50))
             var geometryCallbacks = 0
@@ -84,11 +86,47 @@ import AppKit
             host.setCollapsed(false)
             try? await Task.sleep(for: .milliseconds(350))
             check(host.progress == 1 && !host.isAnimating, "interrupted animation did not settle")
+
+            let stride = MultiDesign.rowHeight + MultiInterfaceMetrics.Space.xs
+            // Mirror the settings controller's synchronous response to a click.
+            host.onSelect = { [weak host] id in
+                host?.configure(appName: "multiswitcher", items: items, selected: id, animated: true)
+            }
+            host.reviewSelect(6)
+            check(host.selectedID == "6", "selection must commit before the first animation frame")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                check(host.isAnimating, "confirming a click must not cancel the selection animation")
+                try? await Task.sleep(for: .milliseconds(55))
+                let before = host.reviewSelectionY ?? -1
+                check(before > 0 && before < 6 * stride, "background did not pass through intermediate rows")
+                host.configure(appName: "multiswitcher", items: items, selected: "1", animated: true)
+                check(host.reviewSelectionY == before, "selection jumped when its direction reversed")
+                try? await Task.sleep(for: .milliseconds(350))
+                check(host.reviewSelectionY == stride && !host.isAnimating, "selection failed to stop at the new row")
+            } else {
+                check(host.reviewSelectionY == 6 * stride && !host.isAnimating, "system reduced motion ignored")
+            }
+            host.configure(appName: "multiswitcher", items: items, selected: "4", animated: true)
+            host.configure(appName: "multiswitcher", items: items, selected: "4")
+            check(host.reviewSelectionY == 4 * stride && !host.isAnimating, "immediate selection failed to interrupt the same target")
             check(host.reviewArrow(), "keyboard navigation failed")
+            check(host.reviewSelectionY == stride && !host.isAnimating, "arrow navigation left the highlight moving")
+            host.onSelect = nil
+            let longList = (0..<30).map { MultiNavigationItem(id: String($0), title: "row \($0)", symbol: "gearshape") }
+            host.configure(appName: "multiswitcher", items: longList, selected: "0")
+            check(host.reviewArrow(from: 28), "arrow navigation left a focused row outside the scroll viewport")
+            host.setCollapsed(true, animated: false)
+            check(host.reviewArrow(from: 28), "compact sidebar clipped the last focused row")
+            host.setCollapsed(false, animated: false)
+            host.configure(appName: "multiswitcher", items: items, selected: "0")
+            host.configure(appName: "multiswitcher", items: items, selected: "5", animated: true)
             host.setCollapsed(true)
             await pause()
             host.reduceMotionOverride = true
             check(host.progress == 0 && !host.isAnimating, "enabling reduced motion must stop an active transition immediately")
+            check(host.reviewSelectionY == 5 * stride, "reduced motion failed to settle the selection during collapse")
+            host.reviewSelect(3)
+            check(host.reviewSelectionY == 3 * stride && !host.isAnimating, "reduced motion still animated selection")
             host.reduceMotionOverride = false
             host.setCollapsed(false, animated: false)
             check(host.progress == 1 && !host.isAnimating, "nonanimated request must settle immediately")

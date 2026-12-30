@@ -1,5 +1,10 @@
 import AppKit
 
+// The standalone switch harness links the shared palette but no profile or app delegate.
+@MainActor enum DesignPalette {
+    static let on = MultiDesign.accent
+}
+
 @MainActor private final class ToggleTarget: NSObject {
     var calls = 0
     var observedState = false

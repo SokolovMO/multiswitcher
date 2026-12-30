@@ -422,6 +422,7 @@ final class SettingsManager: @unchecked Sendable {
             }
         } catch {
             rslog("Manual learning confirmation failed: \(error.localizedDescription)")
+            return 0
         }
         return confirmedCount
     }
@@ -433,6 +434,7 @@ final class SettingsManager: @unchecked Sendable {
             try updateProfile { removed = LearningEngine.undoLearnedExclusion(word: word, in: &$0) }
         } catch {
             rslog("Learning profile save failed: \(error.localizedDescription)")
+            return false
         }
         return removed
     }
@@ -574,13 +576,16 @@ final class SettingsManager: @unchecked Sendable {
         }
     }
 
-    func clearRememberedLayouts() {
+    @discardableResult
+    func clearRememberedLayouts() -> Bool {
         do {
             try profileStore.update {
                 PerAppLayoutMemory.clearRemembered(in: &$0)
             }
+            return true
         } catch {
             rslog("Clear per-app layouts failed: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -885,22 +890,23 @@ final class SettingsManager: @unchecked Sendable {
                     }
                 case .user:
                     let oldRules = profile.rules.count
-                    profile.rules.removeAll {
-                        $0.origin == .user && ($0.id == rule.id || (
-                            $0.pattern == rule.pattern && $0.match == rule.match && $0.action == rule.action
-                                && $0.replacement == rule.replacement
-                        ))
-                    }
+                    // The editor allows several rules with a shared pattern but different flags.
+                    profile.rules.removeAll { $0.origin == .user && $0.id == rule.id }
                     if profile.rules.count != oldRules { removedAny = true }
 
+                    // Legacy lists synthesize exact rows with a fresh ID on each rebuild.
+                    // A prefix or regex with the same spelling is a separate rule.
+                    guard rule.match == .exact else { continue }
                     let legacyKey: String?
                     switch rule.action {
                     case .neverConvert: legacyKey = Keys.deniedWords
                     case .alwaysConvert: legacyKey = Keys.alwaysConvertWords
                     case .replace: legacyKey = nil
                     }
-                    if let legacyKey, case .strings(let values) = profile.settings[legacyKey] {
-                        let retained = values.filter { normalizedWordKey($0) != normalizedWordKey(rule.pattern) }
+                    if let legacyKey {
+                        let values = ruleStrings(legacyKey, in: profile)
+                        let key = normalizedWordKey(rule.pattern)
+                        let retained = values.filter { normalizedWordKey($0) != key }
                         if retained.count != values.count {
                             profile.settings[legacyKey] = .strings(retained)
                             removedAny = true

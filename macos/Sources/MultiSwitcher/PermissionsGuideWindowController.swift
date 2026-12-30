@@ -206,13 +206,6 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
     }
 
     private func render(animated: Bool, direction: Int) {
-        if animated {
-            let transition = CATransition()
-            transition.type = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .fade : .push
-            transition.subtype = direction > 0 ? .fromRight : .fromLeft
-            transition.duration = 0.2; transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            page.layer?.add(transition, forKey: "permission-page")
-        }
         for view in progress.arrangedSubviews { progress.removeArrangedSubview(view); view.removeFromSuperview() }
         let names = [text("текст", "text"), text("клавиатура", "keyboard"), text("проверка", "check")]
         for index in 0..<3 {
@@ -288,6 +281,7 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
         if repairing { next.title = text("к шагу", "back to step") }
         next.image = symbol(step < 2 ? "arrow.right" : (status.ready ? (alreadyActive ? "checkmark" : "arrow.clockwise") : "checkmark"), size: 12)
         window?.contentView?.layoutSubtreeIfNeeded()
+        InterfaceMotion.showPage(page, direction: direction, animated: animated)
     }
 
     func select(_ index: Int) {

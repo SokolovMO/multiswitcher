@@ -2593,7 +2593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func updateStatusIcon() {
-        let layoutChanged = layoutPresentation.refresh()
+        _ = layoutPresentation.refresh()
         let badge = badgeForCurrentLayout()
         // Каретку дёргаем ТОЛЬКО при реальной смене раскладки: updateStatusIcon зовётся ещё и
         // 2-секундным опросом-страховкой, иначе метка у каретки выскакивала бы каждые 2с.
@@ -2734,11 +2734,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func undoLastLearned(_ sender: NSMenuItem) {
-        guard let word = lastLearnedWord else { return }
-        let removed = SettingsManager.shared.undoLearnedExclusion(word)
+        guard let word = lastLearnedWord,
+              SettingsManager.shared.undoLearnedExclusion(word) else { return }
         lastLearnedWord = nil
         rebuildMenu()
-        guard removed else { return }
         NotificationCenter.default.post(name: .multiSwitcherLearningDidChange, object: nil)
         learningNotice.show(title: L10n.learningRemovedTitle, body: L10n.learningRemovedBody,
                             near: statusItem?.button)

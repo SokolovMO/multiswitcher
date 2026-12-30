@@ -1,6 +1,6 @@
 # Самостоятельный выпуск MultiSwitcher
 
-Раздача: https://sokolovmo.ru/multiswitcher/ (Vyrex).
+Раздача: https://sokolovmo.ru/multiswitcher/ (Beget).
 Apple Developer, нотарификация, GitHub App, Vercel и панель публикации не нужны.
 ZIP и appcast подписаны Ed25519; Sparkle встроен в приложение. Запросы обновлений
 идут по HTTPS непосредственно на наш сайт, без текста, профиля и содержимого буфера.
@@ -24,7 +24,7 @@ python3 scripts/publish_release.py /tmp/multiswitcher-build-N
 публикацией. Исходники архивируются из фактического текущего дерева, включая
 незакоммиченные изменения. Приватные ключи в раздачу и исходники не включаются.
 Скрипт публикации переключает current атомарно и сохраняет прежние архивы.
-Ни перезапуска nginx, ни изменения proxy для последующих выпусков не нужно.
+Для публикации достаточно переключить каталог. Caddy продолжает работать с прежней конфигурацией.
 
 ## Подпись и первый запуск
 
@@ -84,9 +84,12 @@ HOMEBREW_MULTI_APPS_ALLOW_UNNOTARIZED=1 brew upgrade --cask SokolovMO/apps/multi
 
 ## Хостинг и возврат
 
-Существующий nginx обслуживает /multiswitcher/ из /var/www/multiswitcher/current/.
+На Beget Caddy раздаёт файлы обновлений из /var/www/multiswitcher/current/.
+Страница приложения собирается отдельно в проекте портфолио.
+Проверяйте версию, сборку, размер DMG и дату в src/content/app-releases.ts.
+Запросы к /multiswitcher/download обслуживает multi-downloads.
 Публикации: /var/www/multiswitcher/releases/. previous указывает на прежний выпуск.
-Возврат — атомарное переключение current на previous без reload nginx. Уже
+Возврат — атомарное переключение current на previous без перезапуска Caddy. Уже
 установленным клиентам исправление выпускается с большим build, без автопонижения.
 
 macOS 15+, только Apple Silicon. Проверка полной установки, профиля, разрешений,

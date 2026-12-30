@@ -37,7 +37,9 @@ import MultiSwitcherCore
 private struct HelpView: View {
     let openSettings: () -> Void
     let close: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
+    @AppStorage(InterfaceMotion.preferenceKey, store: SettingsManager.interfaceDefaults) private var instantMotion = false
+    private var reduceMotion: Bool { systemReducedMotion || instantMotion }
     private func shortcut(_ key: String, right: Bool, twice: Bool) -> String {
         let names = [
             "option": "⌥ Option",
@@ -70,8 +72,8 @@ private struct HelpView: View {
                     .frame(width: 44, height: 44)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.helpWindowTitle).font(.system(size: 22, weight: .semibold))
-                    Text(L10n.helpSubtitle).font(.system(size: 12)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
+                    Text(L10n.helpWindowTitle).font(.system(size: 24, weight: .semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
+                    Text(L10n.helpSubtitle).font(.system(size: 13)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
                 }
             }
             ScrollView {
@@ -91,7 +93,7 @@ private struct HelpView: View {
                 }
             }
             Text(L10n.helpFooter)
-                .font(.system(size: 11)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
+                .font(.system(size: 12)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
             HStack {
                 Button(L10n.helpSettingsButton, action: openSettings).buttonStyle(MultiActionButtonStyle()).keyboardShortcut(",", modifiers: .command)
                 Spacer()

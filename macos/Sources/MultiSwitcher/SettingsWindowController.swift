@@ -33,6 +33,7 @@ private final class SettingsHelpDisclosure: NSStackView {
         spacing = 0
         let button = NSButton(title: title, target: nil, action: nil)
         button.isBordered = false
+        button.setAccessibilityExpanded(false)
         button.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
         button.contentTintColor = DesignPalette.secondary
@@ -74,13 +75,13 @@ private final class SettingsHelpDisclosure: NSStackView {
             window?.makeFirstResponder(sender)
         }
         sender.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
-        sender.setAccessibilityValue(expanded ? 1 : 0)
+        sender.setAccessibilityExpanded(expanded)
         reveal.acceptsInteraction = expanded
         reveal.setAccessibilityHidden(!expanded)
         timer?.invalidate()
         timer = nil
         let target: CGFloat = expanded ? 1 : 0
-        guard !MultiMotion.reduced, !MultiMotion.keyboard, window?.isVisible == true else {
+        guard !DesignPalette.reducedMotion, !MultiMotion.keyboard, window?.isVisible == true else {
             applyProgress(target)
             return
         }
@@ -90,7 +91,7 @@ private final class SettingsHelpDisclosure: NSStackView {
         let animation = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             MainActor.assumeIsolated {
-                let elapsed = min(1, (ProcessInfo.processInfo.systemUptime - startTime) / duration)
+                let elapsed = DesignPalette.reducedMotion ? 1 : min(1, (ProcessInfo.processInfo.systemUptime - startTime) / duration)
                 self.applyProgress(start + (target - start) * Self.easedProgress(elapsed))
                 if elapsed >= 1 {
                     self.timer?.invalidate()
@@ -370,11 +371,24 @@ private enum SettingsCardMetrics {
     static let formLabelGap: CGFloat = MultiInterfaceMetrics.Space.md
 }
 
-private enum SettingsMotionMetrics {
-    static let pageFadeOut: TimeInterval = 0.07
-    static let pageFadeIn: TimeInterval = 0.09
-    static let pageFadeOutOpacity: CGFloat = 0.84
-    static let expandPage: TimeInterval = 0.22
+/// The same theme action is available on every page, including in compact mode.
+@MainActor
+private final class SettingsThemeButton: NSButton {
+    var isDark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+
+    func refresh() {
+        let label = isDark ? L10n.lightThemeAction : L10n.darkThemeAction
+        let symbol = isDark ? "sun.max" : "moon"
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
 }
 
 /// Monochrome AЯ app signature with colors that invert naturally with macOS appearance.
@@ -422,7 +436,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private var selectedPageIndex = 0
     private var buildingPageTitle = ""
     private var buildingPageSubtitle = ""
-    private var buildingPageSymbol = ""
     private var minimumDocumentHeight: CGFloat = 0
     private var baselineDocumentHeight: CGFloat = 0
     private var adaptiveLayoutUpdateGeneration = 0
@@ -475,7 +488,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private weak var profileRecoveryNoteLabel: NSTextField?
     private weak var restoreProfileButton: NSButton?
     private var motionObserver: NSObjectProtocol?
-    private var pageTransitionGeneration = 0
+    private weak var motionNote: NSTextField?
     private var scrollToTopGeneration = 0
     private var windowShortcutMonitor: Any?
 
@@ -503,8 +516,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
                 forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, self.reduceMotion else { return }
-                    self.transitionToPage(self.selectedPageIndex, animated: false)
+                    self?.refreshMotionPreference()
                 }
             }
         }
@@ -553,6 +565,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         rootView = root
         let paneOriginX: CGFloat = 0
         let tabView = NSTabView(frame: root.bounds)
+        tabView.wantsLayer = true
         tabView.tabViewType = .noTabsNoBorder
         tabView.delegate = self
 
@@ -579,6 +592,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         paneScroll.documentView = tabView
         let host = MultiSidebarHost(detail: paneScroll)
         host.frame = root.bounds
+        host.reduceMotionOverride = InterfaceMotion.disabled
         host.configure(appName: "multiswitcher", items: ecosystemItems, selected: "0")
         host.onSelect = { [weak self] id in
             guard let index = Int(id) else { return }
@@ -665,11 +679,17 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     @objc private func toggleExpandedPage() {
         sidebarCollapsed.toggle()
         SettingsManager.interfaceDefaults.set(sidebarCollapsed, forKey: "ecosystem.sidebarCollapsed")
-        updatePagePresentation(animated: true)
+        updatePagePresentation(animated: !MultiMotion.keyboard)
     }
 
-    private var canExpandSelectedPage: Bool { true }
-    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private func refreshMotionPreference() {
+        ecosystemHost?.reduceMotionOverride = InterfaceMotion.disabled
+        if DesignPalette.reducedMotion, let tab = settingsTabView {
+            InterfaceMotion.showPage(tab, direction: 0, animated: false)
+        }
+        motionNote?.stringValue = MultiMotion.reduced ? L10n.motionSystemHint : L10n.motionHint
+        scheduleAdaptiveDocumentLayoutUpdate()
+    }
 
     private func updatePagePresentation(animated: Bool = false) {
         let title = L10n.languageCode == "ru"
@@ -809,9 +829,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? NSWindow) === window else { return }
         removeWindowShortcutMonitor()
-        pageTransitionGeneration += 1
         scrollToTopGeneration += 1
-        paneScrollView?.alphaValue = 1
+        settingsTabView?.layer?.removeAnimation(forKey: InterfaceMotion.pageKey)
+        selectSidebarRow(selectedPageIndex)
         updatePagePresentation()
         onWindowVisibilityChanged?(false)
     }
@@ -964,60 +984,35 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         if let page = tabViewItem?.view { DesignStyler.apply(page) }
         guard let tabViewItem,
               let index = tabView.tabViewItems.firstIndex(of: tabViewItem),
-              navigationTable?.selectedRow != index else { return }
+              selectedPageIndex != index else { return }
         selectedPageIndex = index
         updateWindowTitle()
-        if !canExpandSelectedPage { sidebarCollapsed = false }
         selectSidebarRow(index)
-        updatePagePresentation(animated: true)
+        updatePagePresentation()
     }
 
     private func transitionToPage(_ index: Int, animated: Bool) {
-        guard navigationItems.indices.contains(index) else { return }
-        // Every request supersedes every completion, including immediate/keyboard paths.
-        pageTransitionGeneration += 1
-        let generation = pageTransitionGeneration
-        let willChange = selectedPageIndex != index
+        guard navigationItems.indices.contains(index), let tab = settingsTabView else { return }
+        let previous = selectedPageIndex
+        let animate = animated && previous != index && !DesignPalette.reducedMotion && !MultiMotion.keyboard
         selectedPageIndex = index
-        updateWindowTitle()
-        if !canExpandSelectedPage { sidebarCollapsed = false }
-        selectSidebarRow(index)
-        guard let settingsTabView, willChange, animated, !reduceMotion, !MultiMotion.keyboard,
-              let paneScrollView, window?.isVisible == true else {
-            paneScrollView?.layer?.removeAllAnimations()
-            paneScrollView?.alphaValue = 1
-            settingsTabView?.selectTabViewItem(at: index)
-            updatePagePresentation(animated: false)
-            if index == Tab.learning.rawValue, willChange { learningListEditor?.focusList() }
-            if willChange { scrollPaneToTopAfterLayout() }
-            return
+        selectSidebarRow(index, animated: animate)
+        // The native tab, accessibility tree and title must agree on this event.
+        // Only the presentation layer continues moving after we return.
+        if previous != index {
+            updateWindowTitle()
+            tab.selectTabViewItem(at: index)
+            updateDocumentSize()
+            scrollPaneToTop()
+            scrollPaneToTopAfterLayout()
+            if index == Tab.learning.rawValue { learningListEditor?.focusList() }
         }
-
-        let currentOpacity = paneScrollView.layer?.presentation()?.opacity ?? Float(paneScrollView.alphaValue)
-        paneScrollView.layer?.removeAllAnimations()
-        paneScrollView.alphaValue = CGFloat(currentOpacity)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = SettingsMotionMetrics.pageFadeOut
-            context.timingFunction = MultiMotion.timing
-            paneScrollView.animator().alphaValue = SettingsMotionMetrics.pageFadeOutOpacity
-            context.completionHandler = { [weak self, weak settingsTabView, weak paneScrollView] in
-                guard let self, let settingsTabView, let paneScrollView,
-                      self.pageTransitionGeneration == generation else { return }
-                settingsTabView.selectTabViewItem(at: index)
-                self.updatePagePresentation(animated: true)
-                if index == Tab.learning.rawValue { self.learningListEditor?.focusList() }
-                self.scrollPaneToTopAfterLayout()
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = SettingsMotionMetrics.pageFadeIn
-                    context.timingFunction = MultiMotion.timing
-                    paneScrollView.animator().alphaValue = 1
-                }
-            }
-        }
+        InterfaceMotion.showPage(tab, direction: index - previous, animated: animate)
     }
 
-    private func selectSidebarRow(_ index: Int) {
-        ecosystemHost?.configure(appName: "multiswitcher", items: ecosystemItems, selected: String(index))
+    private func selectSidebarRow(_ index: Int, animated: Bool = false) {
+        ecosystemHost?.configure(appName: "multiswitcher", items: ecosystemItems,
+                                 selected: String(index), animated: animated)
         guard let navigationTable else { return }
         suppressSidebarSelectionChange = true
         navigationTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
@@ -1041,6 +1036,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             guard test < cases.count else { completion(results); return }
             self.transitionToPage(0, animated: false)
             self.transitionToPage(1, animated: true)
+            let immediate = self.settingsTabView?.selectedTabViewItem === self.settingsTabView?.tabViewItems[1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
                 let expected: Int
                 switch test {
@@ -1054,11 +1050,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     let actual = self.settingsTabView?.selectedTabViewItem.flatMap { self.settingsTabView?.indexOfTabViewItem($0) } ?? -1
-                    let alpha = self.paneScrollView?.alphaValue ?? -1
+                    let settled = self.settingsTabView?.layer?.animation(forKey: InterfaceMotion.pageKey) == nil
+                    let alpha = self.settingsTabView?.layer?.opacity ?? -1
                     let sidebar = self.ecosystemHost?.selectedID ?? ""
                     results.append(["case": cases[test], "expected": expected, "selected": self.selectedPageIndex,
                         "tab": actual, "sidebar": sidebar, "alpha": alpha,
-                        "passed": self.selectedPageIndex == expected && actual == expected && sidebar == String(expected) && abs(alpha - 1) < 0.001])
+                        "immediate": immediate, "settled": settled,
+                        "passed": immediate && settled && self.selectedPageIndex == expected && actual == expected && sidebar == String(expected) && abs(alpha - 1) < 0.001])
                     run(test + 1)
                 }
             }
@@ -1289,7 +1287,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         return card
     }
 
-    private func settingsFormRow(_ title: String, control: NSView) -> NSStackView {
+    private func settingsFormRow(_ title: String, symbol: String? = nil, control: NSView) -> NSStackView {
         control.setAccessibilityLabel(title)
         let label = NSTextField(wrappingLabelWithString: title)
         label.font = SystemTypography.font(.body)
@@ -1300,13 +1298,29 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         control.translatesAutoresizingMaskIntoConstraints = false
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let row = NSStackView(views: [label, control])
+        let caption: NSView
+        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            let icon = NSImageView(image: image)
+            icon.contentTintColor = DesignPalette.ink
+            icon.setAccessibilityElement(false)
+            icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+            label.font = .systemFont(ofSize: 13, weight: .semibold)
+            let group = NSStackView(views: [icon, label])
+            group.orientation = .horizontal
+            group.alignment = .centerY
+            group.spacing = 8
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            caption = group
+        } else {
+            caption = label
+        }
+        let row = NSStackView(views: [caption, control])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.distribution = .fill
         row.spacing = SettingsCardMetrics.formLabelGap
         row.translatesAutoresizingMaskIntoConstraints = false
-        label.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        caption.widthAnchor.constraint(equalToConstant: 150).isActive = true
         return row
     }
 
@@ -1316,36 +1330,48 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         var headerViews: [NSView] = []
         if !buildingPageTitle.isEmpty {
             let title = NSTextField(labelWithString: buildingPageTitle)
-            title.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
-            title.textColor = DesignPalette.ink
-            var topRowViews: [NSView] = [title, NSView()]
-            if !buildingPageSymbol.isEmpty,
-               let image = NSImage(systemSymbolName: buildingPageSymbol, accessibilityDescription: nil) {
-                let symbolView = NSImageView(image: image)
-                symbolView.contentTintColor = DesignPalette.secondary
-                symbolView.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([
-                    symbolView.widthAnchor.constraint(equalToConstant: 18),
-                    symbolView.heightAnchor.constraint(equalToConstant: 18),
-                ])
-                topRowViews.append(symbolView)
-            }
-            let headingRow = NSStackView(views: topRowViews)
-            headingRow.orientation = .horizontal
-            headingRow.alignment = .centerY
-            if !buildingPageSubtitle.isEmpty {
-                let subtitle = NSTextField(wrappingLabelWithString: buildingPageSubtitle)
-                subtitle.font = NSFont.systemFont(ofSize: 12)
-                subtitle.textColor = DesignPalette.secondary
-                subtitle.maximumNumberOfLines = 0
-                headerViews.append(settingsVerticalStack([headingRow, subtitle], spacing: 6))
-            } else {
-                headerViews.append(headingRow)
-            }
+            title.attributedStringValue = NSAttributedString(string: buildingPageTitle, attributes: [
+                .font: NSFont.systemFont(ofSize: 24, weight: .semibold),
+                .kern: -0.5, .foregroundColor: DesignPalette.ink
+            ])
+            if #available(macOS 26, *) { title.setAccessibilityRole(.init(rawValue: "AXHeading")) }
+            let subtitle = NSTextField(wrappingLabelWithString: buildingPageSubtitle)
+            subtitle.font = .systemFont(ofSize: 13)
+            subtitle.textColor = DesignPalette.secondary
+            subtitle.maximumNumberOfLines = 0
+            subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let labels = settingsVerticalStack([title, subtitle], spacing: 4)
+            let theme = SettingsThemeButton(frame: .zero)
+            theme.identifier = .init("settings.quickTheme")
+            theme.setButtonType(.momentaryPushIn)
+            theme.bezelStyle = .flexiblePush
+            theme.imagePosition = .imageOnly
+            theme.target = self
+            theme.action = #selector(toggleTheme(_:))
+            theme.refresh()
+            let menu = NSMenu()
+            let system = menu.addItem(withTitle: L10n.systemThemeAction,
+                                      action: #selector(useSystemTheme), keyEquivalent: "")
+            system.target = self
+            theme.menu = menu
+            let heading = NSView()
+            theme.translatesAutoresizingMaskIntoConstraints = false
+            heading.addSubview(labels)
+            heading.addSubview(theme)
+            NSLayoutConstraint.activate([
+                labels.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+                labels.trailingAnchor.constraint(equalTo: theme.leadingAnchor, constant: -12),
+                labels.topAnchor.constraint(equalTo: heading.topAnchor),
+                labels.bottomAnchor.constraint(equalTo: heading.bottomAnchor),
+                theme.trailingAnchor.constraint(equalTo: heading.trailingAnchor),
+                theme.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
+                theme.widthAnchor.constraint(equalToConstant: 40),
+                theme.heightAnchor.constraint(equalToConstant: 40)
+            ])
+            headerViews.append(heading)
         }
         buildingPageTitle = ""
         buildingPageSubtitle = ""
-        buildingPageSymbol = ""
         let stack = settingsVerticalStack(headerViews + cards,
                                           spacing: SettingsCardMetrics.gutter)
         // A settings pane can become shorter during window resize or localization.
@@ -1380,10 +1406,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         item.label = L10n.settingsTabAppearance
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleAppearance
-        buildingPageSymbol = "circle.lefthalf.filled"
-        let titles = ru ? ["как в macos", "светлое", "тёмное"] : ["system", "light", "dark"]
-        themeChoices = zip(InterfaceTheme.allCases, titles).map { theme, title in
-            let choice = SettingsThemeChoice(theme: theme, title: title, target: self, action: #selector(themeChoiceChanged(_:)))
+        themeChoices = InterfaceTheme.allCases.map { theme in
+            let choice = SettingsThemeChoice(theme: theme, title: theme.title, target: self, action: #selector(themeChoiceChanged(_:)))
             choice.selected = theme == DesignTheme.shared.preference
             return choice
         }
@@ -1394,29 +1418,36 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let divider = NSBox(); divider.boxType = .separator
         let languageIcon = NSImageView(image: NSImage(systemSymbolName: "character.bubble", accessibilityDescription: nil)!)
         languageIcon.contentTintColor = DesignPalette.secondary
-        let label = NSTextField(labelWithString: ru ? "язык" : "language")
-        label.font = NSFont.systemFont(ofSize: 12)
+        let label = NSTextField(labelWithString: ru ? "язык приложения" : "app language")
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
         let lang = GraphitePopUpButton(frame: .zero)
         populateLanguagePopup(lang)
         lang.target = self; lang.action = #selector(languageChanged(_:))
-        lang.setAccessibilityLabel(ru ? "язык" : "language")
+        lang.setAccessibilityLabel(label.stringValue)
         languagePopup = lang
         let language = NSStackView(views: [languageIcon, label, NSView(), lang])
         language.orientation = .horizontal; language.alignment = .centerY; language.spacing = 12
         lang.widthAnchor.constraint(equalToConstant: 150).isActive = true
         language.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
-        let note = NSTextField(wrappingLabelWithString: ru
-            ? "анимации и прозрачность следуют настройкам универсального доступа macos."
-            : "motion and transparency follow macos accessibility settings.")
-        note.font = NSFont.systemFont(ofSize: 11); note.textColor = DesignPalette.secondary
+        let motion = GraphiteToggleButton(checkboxWithTitle: L10n.motionTitle,
+                                          target: self, action: #selector(changeMotion(_:)))
+        motion.identifier = .init("settings.motion")
+        motion.state = InterfaceMotion.disabled ? .off : .on
+        let note = NSTextField(wrappingLabelWithString: MultiMotion.reduced ? L10n.motionSystemHint : L10n.motionHint)
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = DesignPalette.secondary
+        motion.font = .systemFont(ofSize: 13, weight: .semibold)
+        motionNote = note
         let languageNote = NSTextField(wrappingLabelWithString: ru
             ? "новый язык окна обновления применяется после перезапуска приложения."
             : "restart the app to apply the new language to update dialogs.")
-        languageNote.font = .systemFont(ofSize: 11)
+        languageNote.font = .systemFont(ofSize: 12)
         languageNote.textColor = DesignPalette.secondary
         item.view = settingsCardPage([
-            settingsCard(containing: settingsVerticalStack([themes, divider, language], spacing: MultiInterfaceMetrics.cardPadding)),
-            languageNote, note])
+            settingsCard(containing: settingsVerticalStack([themes, divider,
+                settingsVerticalStack([motion, note], spacing: 4)], spacing: 12)),
+            settingsCard(containing: settingsVerticalStack([language, languageNote], spacing: 8))
+        ])
         return item
     }
 
@@ -1440,16 +1471,25 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
                               russian: L10n.languageCode == "ru")
     }
 
+    @objc private func changeMotion(_ sender: NSButton) {
+        SettingsManager.interfaceDefaults.set(sender.state != .on, forKey: InterfaceMotion.preferenceKey)
+        refreshMotionPreference()
+    }
+
+    @objc private func toggleTheme(_ sender: SettingsThemeButton) {
+        selectTheme(sender.isDark ? .light : .dark)
+    }
+
+    @objc private func useSystemTheme() { selectTheme(.system) }
+
     @objc private func themeChoiceChanged(_ sender: SettingsThemeChoice) {
         selectTheme(sender.theme)
     }
 
     private func selectTheme(_ theme: InterfaceTheme) {
         for choice in themeChoices { choice.selected = choice.theme == theme }
-        DispatchQueue.main.async { [weak self] in
-            DesignTheme.shared.preference = theme
-            self?.window?.contentView?.needsDisplay = true
-        }
+        DesignTheme.shared.preference = theme
+        window?.contentView?.needsDisplay = true
     }
 
     private func createGeneralTab() -> NSTabViewItem {
@@ -1457,7 +1497,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         item.label = L10n.settingsTabGeneral
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleGeneral
-        buildingPageSymbol = "slider.horizontal.3"
 
         let autoSwitch = GraphiteToggleButton(checkboxWithTitle: L10n.settingsAutoSwitch,
                                   target: self, action: #selector(autoSwitchChanged))
@@ -1513,7 +1552,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         hotkeyLabel.cell?.lineBreakMode = .byWordWrapping
 
         let triggerControls = settingsVerticalStack([
-            settingsFormRow(L10n.settingsTrigger, control: triggerPopup),
+            settingsFormRow(L10n.settingsTrigger, symbol: "keyboard", control: triggerPopup),
             rightOnlyCheckbox,
             doubleTapCheckbox,
             hotkeyLabel,
@@ -1548,11 +1587,14 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         caseDoubleTap.state = SettingsManager.shared.caseDoubleTap ? .on : .off
         caseDoubleTapCheckbox = caseDoubleTap
 
+        let shortcutDivider = NSBox()
+        shortcutDivider.boxType = .separator
         let hotkeyControls = settingsVerticalStack([
-            settingsFormRow(L10n.settingsSwitchHotkey, control: switchPopup),
+            settingsFormRow(L10n.settingsSwitchHotkey, symbol: "globe", control: switchPopup),
             switchRightOnly,
             switchDoubleTap,
-            settingsFormRow(L10n.settingsCaseHotkey, control: casePopup),
+            shortcutDivider,
+            settingsFormRow(L10n.settingsCaseHotkey, symbol: "textformat", control: casePopup),
             caseRightOnly,
             caseDoubleTap,
         ], spacing: 8)
@@ -1565,7 +1607,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
                                       target: self, action: #selector(perAppLayoutChanged))
         perAppCheckbox.state = SettingsManager.shared.perAppLayout ? .on : .off
 
-        let perAppSummary = NSTextField(labelWithString: "")
+        let perAppSummary = NSTextField(wrappingLabelWithString: "")
+        perAppSummary.maximumNumberOfLines = 0
+        perAppSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         perAppSummary.font = SystemTypography.font(.footnote)
         perAppSummary.textColor = DesignPalette.secondary
         perAppSummaryLabel = perAppSummary
@@ -1591,7 +1635,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         popup2.action = #selector(layout2Changed)
         layout2Popup = popup2
 
-        let startupControls = settingsVerticalStack([autoSwitch, loginCheckbox], spacing: 10)
+        let divider = NSBox()
+        divider.boxType = .separator
+        let startupControls = settingsVerticalStack([autoSwitch, loginCheckbox, divider, permissionRow], spacing: 10)
         let preferences = settingsVerticalStack([
             perAppCheckbox,
             perAppRow,
@@ -1601,7 +1647,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
         item.view = settingsCardPage([
             settingsCard(containing: startupControls),
-            settingsCard(containing: settingsVerticalStack([permissionRow], spacing: 8)),
             settingsCard(containing: triggerControls),
             settingsCard(containing: hotkeyControls),
             settingsCard(containing: preferences),
@@ -1633,9 +1678,29 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     }
 
     @objc private func resetPerAppLayouts() {
-        SettingsManager.shared.clearRememberedLayouts()
-        refreshPerAppSummary()
-        onPerAppLayoutsReset?()
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L10n.resetLayoutsQuestion
+        alert.informativeText = L10n.resetLayoutsDetail
+        let reset = alert.addButton(withTitle: L10n.settingsPerAppReset)
+        reset.hasDestructiveAction = true
+        reset.keyEquivalent = ""
+        alert.addButton(withTitle: L10n.commonCancel).keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self, weak window] response in
+            guard let self, let window else { return }
+            if let button = self.perAppResetButton { window.makeFirstResponder(button) }
+            guard response == .alertFirstButtonReturn else { return }
+            guard SettingsManager.shared.clearRememberedLayouts() else {
+                let error = NSAlert()
+                error.messageText = L10n.resetLayoutsFailed
+                error.informativeText = L10n.resetLayoutsRetry
+                error.addButton(withTitle: L10n.helpCloseButton)
+                error.beginSheetModal(for: window)
+                return
+            }
+            self.refreshPerAppSummary()
+            self.onPerAppLayoutsReset?()
+        }
     }
 
     private func refreshPermissionStatus() {
@@ -1693,7 +1758,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         item.label = L10n.settingsTabExceptions
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleAutocorrection
-        buildingPageSymbol = "arrow.left.arrow.right"
 
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 600))
         var y: CGFloat = 586          // y — верх следующего элемента, идём сверху вниз
@@ -1823,7 +1887,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleRules
-        buildingPageSymbol = "list.bullet.rectangle"
         let editor = UserRuleEditor()
         editor.onRulesChanged = { [weak self] in
             self?.exceptionEditors.forEach { $0.reloadFromStore() }
@@ -1879,7 +1942,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleLearning
-        buildingPageSymbol = "brain.head.profile"
         let learningHeight = container.heightAnchor.constraint(equalToConstant: editor.preferredHeight)
         learningHeight.isActive = true
         editor.onPreferredHeightChange = { [weak self] newHeight in
@@ -2036,7 +2098,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         }
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleAbout
-        buildingPageSymbol = "info.circle"
         item.view = settingsCardPage(cards)
         return item
     }
@@ -2048,7 +2109,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         item.label = L10n.settingsTabAdvanced
         buildingPageTitle = item.label
         buildingPageSubtitle = L10n.settingsSubtitleAdvanced
-        buildingPageSymbol = "gearshape.2"
 
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 595))
         var y: CGFloat = 545
@@ -2506,6 +2566,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let page = selectedPageIndex
         window?.close()
         window = nil
+        adaptivePageLayouts.removeAll()
+        exceptionEditors.removeAll()
         showWindow()
         transitionToPage(page, animated: false)
     }
@@ -3132,7 +3194,8 @@ extension SettingsWindowController {
                     let passed = ruleEditor?.exerciseForReview() ?? false
                     NSLog("UI review rules search/selection/keyboard: %@", passed ? "PASS" : "FAIL")
                 }
-                if number % 7 == Tab.learning.rawValue {
+                if number % 7 == Tab.learning.rawValue,
+                   ProcessInfo.processInfo.environment["MULTI_ECOSYSTEM_REVIEW"] != nil {
                     let passed = learningListEditor?.exerciseForReview() ?? false
                     NSLog("UI review learning candidate/active actions: %@", passed ? "PASS" : "FAIL")
                     if learningListEditor?.showLearnedForReview() == true, let window {

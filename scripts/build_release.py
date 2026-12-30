@@ -63,14 +63,15 @@ def feed(version, build, base, archive, signature, size, source):
     ET.SubElement(item, 'link').text = base
     for language, heading, detail, label in [
         ('ru', 'Обновление MultiSwitcher',
-         'Обновлён интерфейс настроек, справки и мастера разрешений, добавлено закрепление раскладки для приложений, '
-         'быстрый выбор запущенных приложений в исключениях, проверка правил без закрытия диалога и асинхронный индикатор у курсора. '
-         'Настройки, правила и обучение сохраняются. После подтверждения приложение установит обновление и перезапустится.',
+         'Разделы настроек открываются сразу. В каждом есть кнопка смены темы. '
+         'Плавные переходы можно отключить в разделе «Оформление». '
+         'Сброс запомненных раскладок теперь требует подтверждения. '
+         'Исправлено удаление похожих правил и обновление списка после обучения. Обновиться можно здесь или вручную через Homebrew.',
          'Исходный код выпуска'),
         ('en', 'MultiSwitcher update',
-         'Refined Settings, Help and the Permissions Guide, added per-app pinned layouts, quick running-app exceptions, '
-         'inline rule validation and a non-blocking caret indicator. Settings, rules and learning are preserved. '
-         'After confirmation, the app will install the update and relaunch.',
+         'Settings pages open immediately. Switch themes on any page or turn off transitions in Appearance. '
+         'Resetting remembered layouts now asks for confirmation. '
+         'Fixed deletion of similar rules and refreshed the rules list after learning changes. Update here or manually with Homebrew.',
          'Release source code')]:
         ET.SubElement(item, 'description', {
             '{http://www.w3.org/XML/1998/namespace}lang': language

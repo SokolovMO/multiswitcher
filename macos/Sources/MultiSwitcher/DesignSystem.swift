@@ -26,7 +26,39 @@ enum DesignPalette {
     static let controlRadius: CGFloat = MultiInterfaceMetrics.Radius.sm
     static let pageInset: CGFloat = 24
     static let spacing: CGFloat = 16
-    static var reducedMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reducedMotion: Bool { MultiMotion.reduced || InterfaceMotion.disabled }
+}
+
+/// Keep custom transitions out of the input path. Never defer the control action
+/// or change the hit area, scroll geometry or presentation of a system control.
+@MainActor
+enum InterfaceMotion {
+    static let preferenceKey = "interface.instantMotion"
+    static var disabled: Bool { SettingsManager.interfaceDefaults.bool(forKey: preferenceKey) }
+    static let pageKey = "multiswitcher.page"
+
+    static func showPage(_ view: NSView, direction: Int, animated: Bool) {
+        guard let layer = view.layer else { return }
+        guard animated, direction != 0, !DesignPalette.reducedMotion,
+              !MultiMotion.keyboard, view.window?.isVisible == true else {
+            layer.removeAnimation(forKey: pageKey)
+            return
+        }
+        let current = layer.animation(forKey: pageKey) == nil ? nil : layer.presentation()
+        let slide = CABasicAnimation(keyPath: "transform.translation.x")
+        slide.fromValue = current?.transform.m41 ?? (direction > 0 ? 10.0 : -10.0)
+        slide.toValue = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = current?.opacity ?? 0.5
+        fade.toValue = 1
+        let group = CAAnimationGroup()
+        slide.duration = MultiInterfaceMetrics.navigationDuration
+        fade.duration = MultiInterfaceMetrics.navigationDuration
+        group.animations = [slide, fade]
+        group.duration = MultiInterfaceMetrics.navigationDuration
+        group.timingFunction = MultiMotion.timing
+        layer.add(group, forKey: pageKey)
+    }
 }
 
 enum InterfaceTheme: String, CaseIterable {

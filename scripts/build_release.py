@@ -63,11 +63,13 @@ def feed(version, build, base, archive, signature, size, source):
     ET.SubElement(item, 'link').text = base
     for language, heading, detail, label in [
         ('ru', 'Обновление MultiSwitcher',
-         'Добавлены общий выключатель уведомлений и новый установочный DMG. Настройки, правила и обучение сохраняются. '
-         'После подтверждения приложение установит обновление и перезапустится.',
+         'Обновлён интерфейс настроек, справки и мастера разрешений, добавлено закрепление раскладки для приложений, '
+         'быстрый выбор запущенных приложений в исключениях, проверка правил без закрытия диалога и асинхронный индикатор у курсора. '
+         'Настройки, правила и обучение сохраняются. После подтверждения приложение установит обновление и перезапустится.',
          'Исходный код выпуска'),
         ('en', 'MultiSwitcher update',
-         'A global notification switch and a redesigned drag-to-Applications installer. Settings, rules and learning are preserved. '
+         'Refined Settings, Help and the Permissions Guide, added per-app pinned layouts, quick running-app exceptions, '
+         'inline rule validation and a non-blocking caret indicator. Settings, rules and learning are preserved. '
          'After confirmation, the app will install the update and relaunch.',
          'Release source code')]:
         ET.SubElement(item, 'description', {

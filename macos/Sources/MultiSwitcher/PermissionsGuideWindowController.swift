@@ -24,47 +24,27 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
     }
     private final class GuideCard: NSView {
         override func draw(_ dirtyRect: NSRect) {
+            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: rect, xRadius: MultiInterfaceMetrics.Radius.lg, yRadius: MultiInterfaceMetrics.Radius.lg)
             DesignPalette.surface.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: MultiInterfaceMetrics.Radius.lg, yRadius: MultiInterfaceMetrics.Radius.lg).fill()
+            path.fill()
+            DesignPalette.line.setStroke()
+            path.lineWidth = 1
+            path.stroke()
         }
         override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
     }
-    /// Keeps the arrow on the same side as the navigation direction and exposes
-    /// selection independently of hover/highlight. No bitmap assets are involved.
+    /// Native AppKit button matching Settings controls; no custom button-cell drawing.
     private final class GuideButton: GraphiteButton {
-        override var intrinsicContentSize: NSSize {
-            let width = (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 12)]).width
-            return NSSize(width: ceil(width) + (image == nil ? 24 : 48), height: 32)
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            font = .systemFont(ofSize: 12, weight: .medium)
+            imageHugsTitle = true
         }
-        override func draw(_ dirtyRect: NSRect) {
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1), xRadius: 9, yRadius: 9)
-            (isHighlighted || state == .on ? DesignPalette.selected : DesignPalette.surface).setFill(); path.fill()
-            DesignPalette.line.setStroke(); path.lineWidth = 0.8; path.stroke()
-            let ink = isEnabled ? DesignPalette.ink : DesignPalette.secondary
-            let textFont = font ?? NSFont.systemFont(ofSize: 12, weight: .medium)
-            let imageWidth: CGFloat = image == nil ? 0 : 16
-            let gap: CGFloat = image == nil ? 0 : 8
-            let available = max(0, bounds.width - 24 - imageWidth - gap)
-            let textSize = (title as NSString).size(withAttributes: [.font: textFont])
-            let textWidth = min(available, textSize.width)
-            let origin = bounds.midX - (textWidth + imageWidth + gap) / 2
-            let trailing = imagePosition == .imageTrailing
-            let textX = origin + (trailing ? 0 : imageWidth + gap)
-            let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-            (title as NSString).draw(in: NSRect(x: textX, y: bounds.midY - textSize.height / 2,
-                width: textWidth, height: textSize.height), withAttributes: [.font: textFont, .foregroundColor: ink, .paragraphStyle: paragraph])
-            if let image {
-                let imageX = trailing ? origin + textWidth + gap : origin
-                let ratio = min(16 / max(1, image.size.width), 16 / max(1, image.size.height))
-                let size = NSSize(width: image.size.width * ratio, height: image.size.height * ratio)
-                (image.withSymbolConfiguration(.init(paletteColors: [ink])) ?? image).draw(in:
-                    NSRect(x: imageX + (16 - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height),
-                    from: .zero, operation: .sourceOver, fraction: isEnabled ? 1 : 0.5, respectFlipped: true, hints: nil)
-            }
-            if window?.firstResponder === self { ink.setStroke(); path.lineWidth = 1.5; path.stroke() }
-        }
+        required init?(coder: NSCoder) { super.init(coder: coder) }
     }
     private let readStatus: () -> Status
+    private let isMonitoringActive: () -> Bool
     private let openSettings: (String) -> Void
     private let onStatus: (Status) -> Void
     private let onFinish: () -> Void
@@ -78,6 +58,8 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
     private var themeObserver: NSObjectProtocol?
     private let page = NSView()
     private let progress = NSStackView()
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let back = GuideButton(title: "", target: nil, action: nil)
     private let next = GuideButton(title: "", target: nil, action: nil)
     private let trouble = GuideButton(title: "", target: nil, action: nil)
@@ -87,17 +69,22 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
 
     init(readStatus: @escaping () -> Status, openSettings: @escaping (String) -> Void,
          onStatus: @escaping (Status) -> Void, onFinish: @escaping () -> Void,
-         onRestartCheck: @escaping () -> Void = {}, onVisibilityChanged: @escaping (Bool) -> Void = { _ in }) {
+         onRestartCheck: @escaping () -> Void = {}, onVisibilityChanged: @escaping (Bool) -> Void = { _ in },
+         isMonitoringActive: @escaping () -> Bool = { false }) {
         self.readStatus = readStatus; self.openSettings = openSettings
         self.onStatus = onStatus; self.onFinish = onFinish; self.onRestartCheck = onRestartCheck
         self.onVisibilityChanged = onVisibilityChanged
+        self.isMonitoringActive = isMonitoringActive
         status = readStatus()
         let window = GuideWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "multiswitcher"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.backgroundColor = DesignPalette.window
+        window.collectionBehavior = [.managed, .fullScreenNone]
         window.delegate = self
         window.navigate = { [weak self] delta in self?.select((self?.step ?? 0) + delta) }
         build()
@@ -108,7 +95,7 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
         status = readStatus()
         repairing = false
         step = status.ready ? 2 : (status.accessibility ? 1 : 0)
-        render(animated: false, direction: 1)
+        reloadLocalization()
         if window?.isVisible != true { window?.center() }
         NSApp.setActivationPolicy(.regular)
         showWindow(nil)
@@ -119,12 +106,23 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
         onStatus(status)
     }
 
+    func reloadLocalization() {
+        titleLabel.stringValue = L10n.guideTitle
+        subtitleLabel.stringValue = L10n.guideSubtitle
+        trouble.title = text("не видит доступ?", "access not detected?")
+        render(animated: false, direction: 0)
+    }
+
     private func build() {
         guard let root = window?.contentView else { return }
-        let title = label(text("поможем включить автоконверсию", "let’s enable automatic conversion"), size: 21, weight: .semibold)
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        let subtitle = label("multiswitcher \(version) (\(build)) · \(Bundle.main.bundlePath)", size: 12, secondary: true)
+        titleLabel.stringValue = L10n.guideTitle
+        titleLabel.font = .systemFont(ofSize: 21, weight: .semibold)
+        titleLabel.textColor = DesignPalette.ink
+        titleLabel.maximumNumberOfLines = 0
+        subtitleLabel.stringValue = L10n.guideSubtitle
+        subtitleLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        subtitleLabel.textColor = DesignPalette.secondary
+        subtitleLabel.maximumNumberOfLines = 0
         progress.orientation = .horizontal; progress.distribution = .fillEqually; progress.spacing = 8
         page.wantsLayer = true
         back.target = self; back.action = #selector(goBack)
@@ -138,7 +136,7 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
         trouble.target = self; trouble.action = #selector(openTroubleshooting)
         let footer = NSStackView(views: [back, NSView(), trouble, next])
         footer.orientation = .horizontal; footer.spacing = 12
-        let header = NSStackView(views: [title, subtitle, progress])
+        let header = NSStackView(views: [titleLabel, subtitleLabel, progress])
         header.orientation = .vertical; header.alignment = .leading; header.spacing = 12
         for view in [header, page, liveStatus, footer] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         NSLayoutConstraint.activate([
@@ -227,11 +225,16 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
         page.subviews.forEach { $0.removeFromSuperview() }
         let content: NSView
         if repairing {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+            let appInfo = label("multiswitcher \(version) (\(build)) · \(Bundle.main.bundlePath)", size: 11, secondary: true)
+            appInfo.isSelectable = true
             content = card([
                 iconRow("arrow.triangle.2.circlepath", text("переключатель включён, но доступа нет?", "switch on, but access is missing?")),
                 label(text("macos может помнить прежнюю копию приложения. попробуйте по порядку:", "macos may remember a previous copy of the app. try these steps in order:"), secondary: true),
                 label(text("1. выключите доступ multiswitcher и включите снова.", "1. switch multiswitcher off, then on again.")),
                 label(text("2. если не помогло: удалите старую запись кнопкой − и добавьте текущую копию из «программы» кнопкой +.", "2. if needed, remove the old entry with − and add the current app from applications with +.")),
+                appInfo,
                 button(text("запросить доступ в macos", "request access in macos"), symbol: "arrow.up.right", action: #selector(openCurrentPane)),
                 button(text("показать текущую копию", "show current app"), symbol: "folder", action: #selector(revealApp)),
                 button(text("перезапустить для проверки", "restart to check"), symbol: "arrow.clockwise", action: #selector(restartToCheck)),
@@ -255,15 +258,21 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
             ])
             liveStatus.stringValue = granted ? text("разрешение получено ✓ можно перейти дальше.", "permission granted ✓ you can continue.") : text("нажмите «запросить доступ», подтвердите запрос macos и вернитесь сюда.", "click “request access”, confirm the macos prompt and return here.")
         } else {
+            let alreadyActive = status.ready && isMonitoringActive()
             let access = button(L10n.permissionAccessibilityName, symbol: status.accessibility ? "checkmark.circle" : "arrow.up.right", action: #selector(openAccessPane))
             let input = button(L10n.permissionInputMonitoringName, symbol: status.inputMonitoring ? "checkmark.circle" : "arrow.up.right", action: #selector(openInputPane))
+            let readyText = alreadyActive
+                ? text("оба доступа получены и мониторинг уже работает. перезапуск не нужен.", "both permissions are granted and monitoring is already active. no restart needed.")
+                : text("оба доступа получены. включите автоконверсию и перезапустите multiswitcher.", "both permissions are granted. enable automatic conversion and restart multiswitcher.")
             content = card([
                 iconRow(status.ready ? "checkmark.seal" : "checklist", status.ready ? text("всё готово", "all set") : text("проверим разрешения", "check permissions")),
-                label(status.ready ? text("оба доступа получены. включите автоконверсию и перезапустите multiswitcher.", "both permissions are granted. enable automatic conversion and restart multiswitcher.") : text("нажмите на нужный пункт, чтобы открыть его в macos.", "click a permission to open its macos settings."), secondary: true),
+                label(status.ready ? readyText : text("нажмите на нужный пункт, чтобы открыть его в macos.", "click a permission to open its macos settings."), secondary: true),
                 access, input,
-                label(text("после перезапуска наберите ghbdtn в английской раскладке и нажмите пробел → привет.", "after restarting, type ghbdtn in the english layout and press space → привет.")),
+                label(text("проверьте в любом текстовом поле: наберите ghbdtn в английской раскладке и нажмите пробел → привет.", "test in any text field: type ghbdtn in the english layout and press space → привет.")),
             ])
-            liveStatus.stringValue = status.ready ? text("разрешения готовы. осталось включить автоконверсию.", "permissions ready. enable automatic conversion to finish.") : text("галочка появится только после разрешения macos.", "a checkmark appears only after macos grants access.")
+            liveStatus.stringValue = status.ready
+                ? (alreadyActive ? text("разрешения готовы и активны.", "permissions are granted and active.") : text("разрешения готовы. осталось включить автоконверсию.", "permissions ready. enable automatic conversion to finish."))
+                : text("галочка появится только после разрешения macos.", "a checkmark appears only after macos grants access.")
         }
         content.translatesAutoresizingMaskIntoConstraints = false; page.addSubview(content)
         NSLayoutConstraint.activate([
@@ -271,10 +280,13 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
             content.topAnchor.constraint(equalTo: page.topAnchor), content.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor),
         ])
         trouble.isHidden = status.ready || repairing
-        back.title = text("назад", "back"); back.isEnabled = step > 0 || repairing
-        next.title = step < 2 ? text("далее", "next") : (status.ready ? text("включить и перезапустить", "enable & restart") : text("проверить снова", "check again"))
+        back.title = text("назад", "back")
+        back.isHidden = repairing
+        back.isEnabled = step > 0 && !repairing
+        let alreadyActive = status.ready && isMonitoringActive()
+        next.title = step < 2 ? text("далее", "next") : (status.ready ? (alreadyActive ? L10n.guideDone : text("включить и перезапустить", "enable & restart")) : text("проверить снова", "check again"))
         if repairing { next.title = text("к шагу", "back to step") }
-        next.image = symbol(step < 2 ? "arrow.right" : (status.ready ? "arrow.clockwise" : "checkmark"), size: 12)
+        next.image = symbol(step < 2 ? "arrow.right" : (status.ready ? (alreadyActive ? "checkmark" : "arrow.clockwise") : "checkmark"), size: 12)
         window?.contentView?.layoutSubtreeIfNeeded()
     }
 
@@ -301,7 +313,13 @@ final class PermissionsGuideWindowController: NSWindowController, NSWindowDelega
         refresh()
         if previousStep != step { return }
         if step < 2 { select(step + 1) }
-        else if status.ready { onFinish() }
+        else if status.ready {
+            if isMonitoringActive() {
+                window?.close()
+            } else {
+                onFinish()
+            }
+        }
         else { liveStatus.stringValue = text("macos пока не выдала оба разрешения. откройте пункты выше и включите multiswitcher.", "macos has not granted both permissions yet. open the items above and enable multiswitcher.") }
     }
     @objc private func openCurrentPane() { openSettings(step == 0 ? "Privacy_Accessibility" : "Privacy_ListenEvent") }

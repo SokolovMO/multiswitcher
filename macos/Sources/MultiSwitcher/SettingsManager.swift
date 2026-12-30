@@ -6,7 +6,26 @@ import ServiceManagement
 /// Централизованное хранение настроек через UserDefaults
 /// Настройки приложения. Свойства thread-safe через UserDefaults.
 final class SettingsManager: @unchecked Sendable {
-    static let shared = SettingsManager()
+    private static let initializedLock = NSLock()
+    private nonisolated(unsafe) static var sharedInitialized = false
+
+    static var isSharedInitialized: Bool {
+        initializedLock.lock()
+        defer { initializedLock.unlock() }
+        return sharedInitialized
+    }
+
+    private static func markSharedInitialized() {
+        initializedLock.lock()
+        sharedInitialized = true
+        initializedLock.unlock()
+    }
+
+    static let shared: SettingsManager = {
+        let instance = SettingsManager()
+        markSharedInitialized()
+        return instance
+    }()
 
     private struct LegacyRuleDefaults: Equatable {
         let deniedWords: [String]?
@@ -210,7 +229,8 @@ final class SettingsManager: @unchecked Sendable {
                 profile.legacyDefaultsMigrated = true
             }
         } catch {
-            rslog("Profile migration failed: \(error.localizedDescription)")
+            // Avoid re-entering SettingsManager.shared via rslog() while shared is still initializing.
+            rslogDirect("Profile migration failed: \(error.localizedDescription)", enabled: debugLogEnabled)
         }
     }
 
@@ -347,6 +367,19 @@ final class SettingsManager: @unchecked Sendable {
         profileStore.current.rules.contains { $0.origin == .learned && $0.enabled }
     }
 
+    func hasLearnedExclusion(for word: String) -> Bool {
+        let key = word.precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !key.isEmpty else { return false }
+        return profileStore.current.rules.contains {
+            $0.origin == .learned && $0.enabled &&
+            $0.pattern.precomposedStringWithCanonicalMapping
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() == key
+        }
+    }
+
     @discardableResult
     func undoLastLearnedExclusion() -> String? {
         let latest = profileStore.current.learning
@@ -372,15 +405,25 @@ final class SettingsManager: @unchecked Sendable {
 
     @discardableResult
     func confirmManualLearningCandidate(_ word: String) -> Bool {
-        var confirmed = false
+        confirmManualLearningCandidates([word]) > 0
+    }
+
+    @discardableResult
+    func confirmManualLearningCandidates(_ words: [String]) -> Int {
+        guard !words.isEmpty else { return 0 }
+        var confirmedCount = 0
         do {
             try updateProfile { profile in
-                confirmed = LearningEngine.confirmManualCandidate(word: word, in: &profile)
+                for word in words {
+                    if LearningEngine.confirmManualCandidate(word: word, in: &profile) {
+                        confirmedCount += 1
+                    }
+                }
             }
         } catch {
             rslog("Manual learning confirmation failed: \(error.localizedDescription)")
         }
-        return confirmed
+        return confirmedCount
     }
 
     @discardableResult
@@ -508,6 +551,36 @@ final class SettingsManager: @unchecked Sendable {
             try profileStore.update { PerAppLayoutMemory.remember(layoutID, for: bundleID, in: &$0) }
         } catch {
             rslog("Per-app layout profile save failed: \(error.localizedDescription)")
+        }
+    }
+
+    var pinnedLayoutsByApp: [String: String] {
+        PerAppLayoutMemory.pinnedLayouts(in: profileStore.current)
+    }
+
+    func pinLayout(_ layoutID: String, for bundleID: String) {
+        do {
+            try profileStore.update { PerAppLayoutMemory.pin(layoutID, for: bundleID, in: &$0) }
+        } catch {
+            rslog("Pinned layout profile save failed: \(error.localizedDescription)")
+        }
+    }
+
+    func unpinLayout(for bundleID: String) {
+        do {
+            try profileStore.update { PerAppLayoutMemory.unpin(bundleID: bundleID, in: &$0) }
+        } catch {
+            rslog("Unpin layout profile save failed: \(error.localizedDescription)")
+        }
+    }
+
+    func clearRememberedLayouts() {
+        do {
+            try profileStore.update {
+                PerAppLayoutMemory.clearRemembered(in: &$0)
+            }
+        } catch {
+            rslog("Clear per-app layouts failed: \(error.localizedDescription)")
         }
     }
 
@@ -682,7 +755,9 @@ final class SettingsManager: @unchecked Sendable {
         set {
             let defaultsSet = Set(AutoSwitchPolicy.defaultDeniedApps)
             let newSet = Set(newValue)
-            let removed = AutoSwitchPolicy.defaultDeniedApps.filter { !newSet.contains($0) }
+            let removed = AutoSwitchPolicy.defaultDeniedApps.filter {
+                !newSet.contains($0) && !AutoSwitchPolicy.protectedApps.contains($0)
+            }
             let added = newValue.filter { !defaultsSet.contains($0) }
             write(removed, forKey: Keys.deniedAppsRemoved)
             write(added, forKey: Keys.deniedAppsAdded)
@@ -786,43 +861,66 @@ final class SettingsManager: @unchecked Sendable {
 
     @discardableResult
     func deleteRule(_ rule: ProfileRule) throws -> Bool {
-        var removed = false
-        try updateProfile { profile in
-            switch rule.origin {
-            case .punto:
-                hydrateImportedPuntoRulesIfNeeded(&profile)
-                removed = PuntoProfileMigration.removeImportedRule(rule.id, from: &profile)
-            case .learned:
-                let oldRules = profile.rules.count
-                let oldLearning = profile.learning.count
-                LearningEngine.forget(word: rule.pattern, in: &profile)
-                removed = profile.rules.count != oldRules || profile.learning.count != oldLearning
-            case .user:
-                let oldRules = profile.rules.count
-                profile.rules.removeAll {
-                    $0.origin == .user && ($0.id == rule.id || (
-                        $0.pattern == rule.pattern && $0.match == rule.match && $0.action == rule.action
-                            && $0.replacement == rule.replacement
-                    ))
-                }
-                removed = profile.rules.count != oldRules
+        try deleteRules([rule])
+    }
 
-                let legacyKey: String?
-                switch rule.action {
-                case .neverConvert: legacyKey = Keys.deniedWords
-                case .alwaysConvert: legacyKey = Keys.alwaysConvertWords
-                case .replace: legacyKey = nil
-                }
-                if let legacyKey, case .strings(let values) = profile.settings[legacyKey] {
-                    let retained = values.filter { normalizedWordKey($0) != normalizedWordKey(rule.pattern) }
-                    if retained.count != values.count {
-                        profile.settings[legacyKey] = .strings(retained)
-                        removed = true
+    @discardableResult
+    func deleteRules(_ rules: [ProfileRule]) throws -> Bool {
+        guard !rules.isEmpty else { return false }
+        var removedAny = false
+        try updateProfile { profile in
+            for rule in rules {
+                switch rule.origin {
+                case .punto:
+                    hydrateImportedPuntoRulesIfNeeded(&profile)
+                    if PuntoProfileMigration.removeImportedRule(rule.id, from: &profile) {
+                        removedAny = true
+                    }
+                case .learned:
+                    let oldRules = profile.rules.count
+                    let oldLearning = profile.learning.count
+                    LearningEngine.forget(word: rule.pattern, in: &profile)
+                    if profile.rules.count != oldRules || profile.learning.count != oldLearning {
+                        removedAny = true
+                    }
+                case .user:
+                    let oldRules = profile.rules.count
+                    profile.rules.removeAll {
+                        $0.origin == .user && ($0.id == rule.id || (
+                            $0.pattern == rule.pattern && $0.match == rule.match && $0.action == rule.action
+                                && $0.replacement == rule.replacement
+                        ))
+                    }
+                    if profile.rules.count != oldRules { removedAny = true }
+
+                    let legacyKey: String?
+                    switch rule.action {
+                    case .neverConvert: legacyKey = Keys.deniedWords
+                    case .alwaysConvert: legacyKey = Keys.alwaysConvertWords
+                    case .replace: legacyKey = nil
+                    }
+                    if let legacyKey, case .strings(let values) = profile.settings[legacyKey] {
+                        let retained = values.filter { normalizedWordKey($0) != normalizedWordKey(rule.pattern) }
+                        if retained.count != values.count {
+                            profile.settings[legacyKey] = .strings(retained)
+                            removedAny = true
+                        }
                     }
                 }
             }
         }
-        return removed
+        return removedAny
+    }
+
+    @discardableResult
+    func setUserRuleEnabled(_ rule: ProfileRule, enabled: Bool) throws -> Bool {
+        guard rule.origin == .user else { return false }
+        var rules = userRules
+        guard let index = rules.firstIndex(where: { $0.id == rule.id }) else { return false }
+        guard rules[index].enabled != enabled else { return false }
+        rules[index].enabled = enabled
+        try replaceUserRules(rules)
+        return true
     }
 
     @discardableResult

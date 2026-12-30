@@ -808,6 +808,22 @@ private func testPerAppLayoutMemorySurvivesProfileSerialization() throws {
     expect(layouts["com.apple.finder"] == "com.apple.keylayout.ABC",
            "each bundle identifier retains its own input source")
     expect(layouts["org.example.Empty"] == nil, "empty input sources are not stored")
+
+    var pinnedProfile = restored
+    PerAppLayoutMemory.pin("com.apple.keylayout.ABC", for: "com.apple.Terminal", in: &pinnedProfile)
+    PerAppLayoutMemory.pin("", for: "org.example.EmptyPin", in: &pinnedProfile)
+    expect(PerAppLayoutMemory.pinnedLayouts(in: pinnedProfile)["com.apple.Terminal"] == "com.apple.keylayout.ABC",
+           "pinned app layout is stored separately from dynamic memory")
+    expect(PerAppLayoutMemory.pinnedLayouts(in: pinnedProfile)["org.example.EmptyPin"] == nil,
+           "empty pinned layout is ignored")
+    PerAppLayoutMemory.clearRemembered(in: &pinnedProfile)
+    expect(PerAppLayoutMemory.layouts(in: pinnedProfile).isEmpty,
+           "clearing remembered layouts removes dynamic entries")
+    expect(PerAppLayoutMemory.pinnedLayouts(in: pinnedProfile)["com.apple.Terminal"] == "com.apple.keylayout.ABC",
+           "clearing remembered layouts preserves pinned layouts")
+    PerAppLayoutMemory.unpin(bundleID: "com.apple.Terminal", in: &pinnedProfile)
+    expect(PerAppLayoutMemory.pinnedLayouts(in: pinnedProfile).isEmpty,
+           "unpin removes the pinned layout for that bundle")
 }
 
 private func testUserRuleFileRoundTripSanitizesProvenance() throws {

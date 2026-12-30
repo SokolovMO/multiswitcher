@@ -126,7 +126,12 @@ private final class RSLogWriter: @unchecked Sendable {
 private let rsLogWriter = RSLogWriter()
 
 func rslog(_ msg: String) {
-    guard SettingsManager.shared.debugLogEnabled else { return }
+    guard SettingsManager.isSharedInitialized, SettingsManager.shared.debugLogEnabled else { return }
+    rsLogWriter.append(msg)
+}
+
+func rslogDirect(_ msg: String, enabled: Bool) {
+    guard enabled else { return }
     rsLogWriter.append(msg)
 }
 

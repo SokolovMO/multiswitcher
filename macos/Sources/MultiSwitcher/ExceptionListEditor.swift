@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// Редактор одного списка-исключений (приложения или слова): таблица + кнопки «+»/«−».
 /// Привязка к данным — через замыкания get/set, чтобы один класс обслуживал любой список.
 @MainActor
-final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     enum Kind { case apps, words }
 
     private let kind: Kind
@@ -16,20 +16,33 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
     var onPreferredHeightChange: ((CGFloat) -> Void)?
 
     private var items: [String] = []
+    private var visibleItems: [String] = []
+    private var showUninstalledApps = false
     private let table = GraphiteTableView()
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
+    private let addButton = GraphiteButton()
     private let removeButton = GraphiteButton()
+    private let toggleUninstalledButton = NSButton()
     private let countLabel = NSTextField(labelWithString: "")
     /// Кэш имени/иконки по bundle id, чтобы не дёргать NSWorkspace на каждый vend ячейки.
-    private var infoCache: [String: (text: String, icon: NSImage?)] = [:]
+    private var infoCache: [String: (text: String, icon: NSImage?, installed: Bool)] = [:]
+
+    private var rowStride: CGFloat { table.rowHeight + table.intercellSpacing.height }
 
     var preferredHeight: CGFloat {
-        let rowCount = CGFloat(items.count)
-        return items.isEmpty ? 82 : min(158, max(82, rowCount * table.rowHeight + 38))
+        let stripH: CGFloat = 38
+        if visibleItems.isEmpty { return 84 }
+        // Exact integer multiple of rowStride + macOS .inset NSTableView top inset (10pt)
+        // so exactly visibleRows fit cleanly without slicing the last row or peeking the next.
+        let topInset: CGFloat = 10
+        let visibleRows = min(5, max(2, visibleItems.count))
+        return CGFloat(visibleRows) * rowStride + topInset + stripH
     }
 
     func setCompactMode(_ compact: Bool) {
         table.rowHeight = compact ? 26 : 30
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        onPreferredHeightChange?(preferredHeight)
     }
 
     init(kind: Kind,
@@ -44,6 +57,7 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
         self.addWordPrompt = addWordPrompt
         super.init()
         self.table.rowHeight = 30
+        self.table.intercellSpacing = NSSize(width: 0, height: 2)
         self.items = get()
     }
 
@@ -70,8 +84,11 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.headerView = nil
         table.rowHeight = 30
+        table.intercellSpacing = NSSize(width: 0, height: 2)
         table.onDeleteSelection = { [weak self] in self?.removeTapped() }
         let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
         let item = NSMenuItem(title: L10n.uiRemove, action: #selector(removeTapped), keyEquivalent: "")
         item.target = self; menu.addItem(item); table.menu = menu
         table.dataSource = self
@@ -93,19 +110,19 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
             emptyStateLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -36)
         ])
 
-        let addBtn = GraphiteButton(frame: NSRect(x: 0, y: 0, width: 28, height: 24))
-        addBtn.autoresizingMask = [.maxYMargin]
-        addBtn.title = ""
-        addBtn.image = NSImage(systemSymbolName: "plus", accessibilityDescription: L10n.uiAdd)
-        addBtn.imagePosition = .imageOnly
-        addBtn.setAccessibilityLabel(L10n.uiAdd)
-        addBtn.toolTip = L10n.uiAdd
-        addBtn.bezelStyle = .rounded
-        addBtn.target = self
-        addBtn.action = #selector(addTapped)
-        container.addSubview(addBtn)
+        addButton.frame = NSRect(x: 0, y: 0, width: 28, height: 24)
+        addButton.autoresizingMask = [.maxYMargin]
+        addButton.title = ""
+        addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: L10n.uiAdd)
+        addButton.imagePosition = .imageOnly
+        addButton.setAccessibilityLabel(L10n.uiAdd)
+        addButton.toolTip = L10n.uiAdd
+        addButton.bezelStyle = .rounded
+        addButton.target = self
+        addButton.action = #selector(addTapped)
+        container.addSubview(addButton)
 
-        removeButton.frame = NSRect(x: 30, y: 0, width: 28, height: 24)
+        removeButton.frame = NSRect(x: 32, y: 0, width: 28, height: 24)
         removeButton.autoresizingMask = [.maxYMargin]
         removeButton.title = ""
         removeButton.image = NSImage(systemSymbolName: "minus", accessibilityDescription: L10n.uiRemove)
@@ -117,81 +134,134 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
         removeButton.action = #selector(removeTapped)
         removeButton.isEnabled = false
         container.addSubview(removeButton)
+
+        toggleUninstalledButton.isBordered = false
+        toggleUninstalledButton.font = SystemTypography.font(.footnote)
+        toggleUninstalledButton.contentTintColor = DesignPalette.secondary
+        toggleUninstalledButton.target = self
+        toggleUninstalledButton.action = #selector(toggleUninstalledTapped)
+        toggleUninstalledButton.translatesAutoresizingMaskIntoConstraints = false
+        toggleUninstalledButton.isHidden = true
+        container.addSubview(toggleUninstalledButton)
+
         let separator = NSBox(frame: NSRect(x: 0, y: 31, width: frame.width, height: 1))
         separator.boxType = .separator; separator.autoresizingMask = [.width, .maxYMargin]
         container.addSubview(separator)
-        countLabel.frame = NSRect(x: 74, y: 4, width: max(0, frame.width - 74), height: 18)
-        countLabel.autoresizingMask = [.width, .maxYMargin]
+
+        countLabel.translatesAutoresizingMaskIntoConstraints = false
         countLabel.alignment = .right; countLabel.font = SystemTypography.font(.footnote)
         countLabel.textColor = DesignPalette.secondary
         container.addSubview(countLabel)
 
-        updateEmptyState()
-        onPreferredHeightChange?(preferredHeight)
+        NSLayoutConstraint.activate([
+            countLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            countLabel.centerYAnchor.constraint(equalTo: removeButton.centerYAnchor),
+            toggleUninstalledButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 68),
+            toggleUninstalledButton.centerYAnchor.constraint(equalTo: removeButton.centerYAnchor),
+            toggleUninstalledButton.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -8),
+        ])
 
+        rebuildVisibleItems()
         return container
     }
 
     // MARK: - Table data
 
-    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { visibleItems.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let id = items[row]
+        guard visibleItems.indices.contains(row) else { return nil }
+        let id = visibleItems[row]
         let info = cellInfo(id)
+        let protected = isProtected(id)
         let cell = NSTableCellView()
 
         let text = NSTextField(labelWithString: info.text)
         text.lineBreakMode = .byTruncatingTail
-        text.toolTip = kind == .apps ? "\(info.text)\n\(id)" : info.text
+        text.toolTip = kind == .apps
+            ? (protected ? "\(info.text)\n\(id)\n\(L10n.exceptionsProtectedTooltip)" : "\(info.text)\n\(id)")
+            : info.text
         text.translatesAutoresizingMaskIntoConstraints = false
-        if isProtected(id) { text.textColor = DesignPalette.secondary }
+        if protected || (kind == .apps && !info.installed && !id.hasSuffix("*")) {
+            text.textColor = DesignPalette.secondary
+        }
         cell.addSubview(text)
 
-        var leading: CGFloat = 4
+        var leading: CGFloat = 6
         if kind == .apps {
-            let iv = NSImageView(image: cellInfo(id).icon ?? NSImage(systemSymbolName: "questionmark.app", accessibilityDescription: nil) ?? NSImage())
+            let fallbackSymbol = id.hasSuffix("*") ? "square.stack.3d.up" : "app.dashed"
+            let iv = NSImageView(image: info.icon ?? NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: nil) ?? NSImage())
             iv.contentTintColor = DesignPalette.secondary
             iv.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(iv)
             NSLayoutConstraint.activate([
-                iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 3),
+                iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
                 iv.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                 iv.widthAnchor.constraint(equalToConstant: 16),
                 iv.heightAnchor.constraint(equalToConstant: 16),
             ])
-            leading = 24
+            leading = 28
         }
-        NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
-            text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
+        if protected {
+            let lock = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: L10n.exceptionsProtectedTooltip) ?? NSImage())
+            lock.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            lock.contentTintColor = DesignPalette.secondary
+            lock.toolTip = L10n.exceptionsProtectedTooltip
+            lock.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(lock)
+            NSLayoutConstraint.activate([
+                lock.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+                lock.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                lock.widthAnchor.constraint(equalToConstant: 14),
+                lock.heightAnchor.constraint(equalToConstant: 14),
+                text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
+                text.trailingAnchor.constraint(equalTo: lock.leadingAnchor, constant: -6),
+                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
+                text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+        }
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        table.needsDisplay = true
         updateRemoveButton()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let row = table.selectedRow
+        let removable = row >= 0 && row < visibleItems.count && !isProtected(visibleItems[row])
+        menu.items.first?.isEnabled = removable
     }
 
     private func updateRemoveButton() {
         let row = table.selectedRow
-        removeButton.isEnabled = row >= 0 && row < items.count && !isProtected(items[row])
+        removeButton.isEnabled = row >= 0 && row < visibleItems.count && !isProtected(visibleItems[row])
     }
 
     // MARK: - Actions
 
+    @objc private func toggleUninstalledTapped() {
+        showUninstalledApps.toggle()
+        rebuildVisibleItems()
+    }
+
     @objc private func addTapped() {
         switch kind {
-        case .apps: addApp()
+        case .apps: presentAddAppMenu()
         case .words: addWord()
         }
     }
 
     @objc private func removeTapped() {
         let row = table.selectedRow
-        guard row >= 0, row < items.count else { return }
-        let value = items[row]
+        guard row >= 0, row < visibleItems.count else { return }
+        let value = visibleItems[row]
         guard !isProtected(value) else { return }
         MultiDeletionConfirmation.request(window: table.window,
             defaults: MultiAuditEnvironment.defaults(appID: "com.multiswitcher.app"),
@@ -205,26 +275,78 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
                     self.items = self.getList()
                     throw NSError(domain: "MultiSwitcher", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.languageCode == "ru" ? "не удалось сохранить список. повторите удаление." : "could not save the list. please retry."])
                 }
-                self.table.reloadData(); self.updateEmptyState(); self.updateRemoveButton()
-                if !self.items.isEmpty {
-                    self.table.selectRowIndexes(IndexSet(integer: min(row, self.items.count - 1)), byExtendingSelection: false)
+                self.rebuildVisibleItems()
+                if !self.visibleItems.isEmpty {
+                    self.table.selectRowIndexes(IndexSet(integer: min(row, self.visibleItems.count - 1)), byExtendingSelection: false)
                 }
             }
     }
 
-    private func addApp() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [UTType.application]
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        guard panel.runModal() == .OK, let url = panel.url,
-              let id = Bundle(url: url)?.bundleIdentifier else { return }
+    private func presentAddAppMenu() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let runningHeader = NSMenuItem(title: L10n.exceptionsAddRunning, action: nil, keyEquivalent: "")
+        runningHeader.isEnabled = false
+        menu.addItem(runningHeader)
+
+        let existing = Set(getList())
+        let selfID = Bundle.main.bundleIdentifier
+        var seen = Set<String>()
+        let running = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap { app -> (id: String, name: String, icon: NSImage?)? in
+                guard let id = app.bundleIdentifier, id != selfID, !existing.contains(id), seen.insert(id).inserted else { return nil }
+                return (id: id, name: app.localizedName ?? displayText(id), icon: app.icon)
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        if running.isEmpty {
+            let empty = NSMenuItem(title: L10n.exceptionsAddRunningEmpty, action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        } else {
+            for app in running {
+                let item = NSMenuItem(title: app.name, action: #selector(addRunningApp(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = app.id
+                if let icon = app.icon?.copy() as? NSImage {
+                    icon.size = NSSize(width: 16, height: 16)
+                    item.image = icon
+                }
+                menu.addItem(item)
+            }
+        }
+        menu.addItem(.separator())
+        let chooseFile = NSMenuItem(title: L10n.exceptionsAddFromFinder, action: #selector(addAppFromPanel), keyEquivalent: "")
+        chooseFile.target = self
+        menu.addItem(chooseFile)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: addButton.bounds.maxY + 2), in: addButton)
+    }
+
+    @objc private func addRunningApp(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
         items = getList()
         guard !items.contains(id) else { return }
         items.append(id)
         persist()
+    }
+
+    @objc private func addAppFromPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [UTType.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK else { return }
+        items = getList()
+        var added = false
+        for url in panel.urls {
+            guard let id = Bundle(url: url)?.bundleIdentifier, !items.contains(id) else { continue }
+            items.append(id)
+            added = true
+        }
+        if added { persist() }
     }
 
     private func addWord() {
@@ -246,40 +368,65 @@ final class ExceptionListEditor: NSObject, NSTableViewDataSource, NSTableViewDel
 
     private func persist() {
         setList(items)
-        table.reloadData()
-        updateEmptyState()
-        onPreferredHeightChange?(preferredHeight)
-        updateRemoveButton()
+        rebuildVisibleItems()
     }
 
     func reloadFromStore() {
         items = getList()
+        rebuildVisibleItems()
+    }
+
+    private func rebuildVisibleItems() {
+        if kind == .apps {
+            let installed = items.filter { isInstalledOrWildcard($0) }
+            let uninstalled = items.filter { !isInstalledOrWildcard($0) }
+            visibleItems = showUninstalledApps ? (installed + uninstalled) : installed
+            if uninstalled.isEmpty {
+                toggleUninstalledButton.isHidden = true
+            } else {
+                toggleUninstalledButton.isHidden = false
+                toggleUninstalledButton.title = showUninstalledApps
+                    ? L10n.exceptionsHideUninstalled
+                    : L10n.exceptionsShowUninstalled(uninstalled.count)
+            }
+        } else {
+            visibleItems = items
+            toggleUninstalledButton.isHidden = true
+        }
         table.reloadData()
         updateEmptyState()
         updateRemoveButton()
     }
 
+    private func isInstalledOrWildcard(_ id: String) -> Bool {
+        id.hasSuffix("*") || cellInfo(id).installed
+    }
+
     private func updateEmptyState() {
-        emptyStateLabel.isHidden = !items.isEmpty
-        countLabel.stringValue = "\(items.count) · \(kind == .apps ? L10n.uiApplications : L10n.uiWords)"
+        emptyStateLabel.isHidden = !visibleItems.isEmpty
+        countLabel.stringValue = L10n.exceptionsCount(items.count, apps: kind == .apps)
         onPreferredHeightChange?(preferredHeight)
     }
 
     // MARK: - Display helpers
 
-    private func cellInfo(_ id: String) -> (text: String, icon: NSImage?) {
+    private func cellInfo(_ id: String) -> (text: String, icon: NSImage?, installed: Bool) {
         if let cached = infoCache[id] { return cached }
-        let info = (text: displayText(id), icon: kind == .apps ? appIcon(id) : nil)
+        let installed = kind == .apps && !id.hasSuffix("*") && NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
+        let info = (text: displayText(id), icon: kind == .apps ? appIcon(id) : nil, installed: installed)
         infoCache[id] = info
         return info
     }
 
     private func displayText(_ id: String) -> String {
         guard kind == .apps else { return id }
-        if id.hasSuffix("*") { return String(id.dropLast()) + "* (все)" }
+        if id.hasSuffix("*") { return String(id.dropLast()) + "* \(L10n.exceptionsWildcardAll)" }
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
             let name = FileManager.default.displayName(atPath: url.path)
             return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+        }
+        if let known = AutoSwitchPolicy.knownAppDisplayNames[id] {
+            return known
         }
         let shortName = id.split(separator: ".").last.map(String.init) ?? id
         return shortName.replacingOccurrences(of: "-", with: " ")

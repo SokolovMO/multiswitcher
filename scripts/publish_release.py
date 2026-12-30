@@ -8,9 +8,42 @@ import uuid
 import xml.etree.ElementTree as ET
 from build_release import NS, key_material, sign
 
-REMOTE = 'vyrex_nl_project'
+REMOTE = 'beget_spb'
+BEGET_MIRROR = 'beget_spb'
+BEGET_DOWNLOADS = '/srv/beget-web/downloads/multiswitcher'
 BASE = '/var/www/multiswitcher'
 URL = 'https://sokolovmo.ru/multiswitcher/'
+
+
+def sync_beget_mirror(directory, manifest):
+    """Sync immutable release artifacts to Beget RU download mirror before flipping appcast."""
+    names = [manifest['archive']]
+    if manifest.get('installer'):
+        names.append(manifest['installer'])
+    checksums = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
+    stage = f'{BEGET_DOWNLOADS}/.stage-{uuid.uuid4().hex}'
+    subprocess.run(['ssh', BEGET_MIRROR, 'mkdir', '-p', stage], check=True)
+    try:
+        subprocess.run(['rsync', '-t', *(str(directory / n) for n in names), f'{BEGET_MIRROR}:{stage}/'], check=True)
+        mirror_prog = r'''
+import hashlib, os
+from pathlib import Path
+dst = Path(DST)
+stage = Path(STAGE)
+for name, expected in CHECKSUMS.items():
+    src = stage / name
+    if hashlib.sha256(src.read_bytes()).hexdigest() != expected:
+        raise SystemExit('Beget mirror checksum mismatch: ' + name)
+    src.chmod(0o644)
+    os.replace(src, dst / name)
+stage.rmdir()
+print('Synced to Beget mirror:', len(CHECKSUMS), 'files')
+'''
+        mirror_prog = f'DST={BEGET_DOWNLOADS!r}\nSTAGE={stage!r}\nCHECKSUMS={checksums!r}\n' + mirror_prog
+        subprocess.run(['ssh', BEGET_MIRROR, 'python3', '-'], input=mirror_prog, text=True, check=True)
+    except Exception:
+        subprocess.run(['ssh', BEGET_MIRROR, 'rm', '-rf', stage], check=False)
+        raise
 
 
 def verify(directory, seed, sparkle):
@@ -61,6 +94,7 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--seed', type=Path, default=Path.home() / 'Library/Application Support/MultiReleases/Signing/MultiSwitcher.seed')
     parser.add_argument('--sparkle', type=Path, default=Path('/tmp/multiswitcher-sparkle-2.10.0'))
+    parser.add_argument('--skip-beget-mirror', action='store_true', help='Skip syncing immutable download artifacts to Beget mirror')
     args = parser.parse_args()
     directory = args.directory.resolve()
     manifest = verify(directory, args.seed, args.sparkle)
@@ -115,6 +149,8 @@ with (root / '.publish.lock').open('w') as lock:
     temporary.replace(current)
     print('Published', target.name)
 '''
+    if not args.skip_beget_mirror:
+        sync_beget_mirror(directory, manifest)
     program = 'INCOMING = ' + repr(incoming) + '\nIDENTITY = ' + repr(identity) + '\n' + program
     subprocess.run(['ssh', REMOTE, 'python3', '-'], input=program, text=True, check=True)
     print(URL)

@@ -240,14 +240,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settingsController.onPerAppLayoutChanged = { [weak self] enabled in
             guard let self else { return }
-            if enabled {
-                self.startPerAppLayout()
-            } else {
-                self.perAppLayoutManager.stop()
-            }
+            self.syncPerAppLayoutManager()
+        }
+        settingsController.onPerAppLayoutsReset = { [weak self] in
+            self?.syncPerAppLayoutManager()
         }
         settingsController.onLanguageChanged = { [weak self] in
+            self?.installMainMenu()
             self?.rebuildMenu()
+            self?.helpController?.reloadLocalization()
+            self?.permissionsGuide?.reloadLocalization()
         }
         settingsController.onTriggerChanged = { [weak self] in
             self?.reconfigureTap()
@@ -729,6 +731,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             && snapshot.bundleIdentifier == currentBundleID
     }
 
+    private func syncPerAppLayoutManager() {
+        let shouldRun = monitoringActive
+            && !SettingsManager.shared.isPaused
+            && (SettingsManager.shared.perAppLayout || !SettingsManager.shared.pinnedLayoutsByApp.isEmpty)
+        if shouldRun {
+            startPerAppLayout()
+        } else {
+            perAppLayoutManager.stop()
+        }
+    }
+
     private func startPerAppLayout() {
         perAppLayoutManager.onLayoutRestored = { [weak self] in
             self?.keyboardMonitor.markConverted()
@@ -899,7 +912,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 onVisibilityChanged: { [weak self] isVisible in
                     guard let self else { return }
                     NSApp.setActivationPolicy(isVisible || self.settingsWindowVisible ? .regular : .accessory)
-                })
+                },
+                isMonitoringActive: { [weak self] in self?.monitoringActive == true })
         }
         permissionsGuide?.present()
     }
@@ -1347,7 +1361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configureIconRefreshFallback()
         rslog("Monitoring started successfully")
 
-        if SettingsManager.shared.perAppLayout {
+        if SettingsManager.shared.perAppLayout || !SettingsManager.shared.pinnedLayoutsByApp.isEmpty {
             startPerAppLayout()
         }
 
@@ -1980,9 +1994,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenu.addItem(settingsItem)
 
         let closeWindowItem = NSMenuItem(title: L10n.menuCloseWindow,
-                                         action: #selector(closeSettingsWindow), keyEquivalent: "w")
+                                         action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         closeWindowItem.keyEquivalentModifierMask = .command
-        closeWindowItem.target = self
         appMenu.addItem(closeWindowItem)
         appMenu.addItem(.separator())
 
@@ -1991,9 +2004,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quitItem.target = self
         appMenu.addItem(quitItem)
         mainMenu.setSubmenu(appMenu, for: appMenuItem)
-        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
-        let editMenu = NSMenu(title: "Edit")
-        for (title, selector, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+        let editItem = NSMenuItem(title: L10n.menuEdit, action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: L10n.menuEdit)
+        let undoItem = NSMenuItem(title: L10n.menuEditUndo, action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(undoItem)
+        let redoItem = NSMenuItem(title: L10n.menuEditRedo, action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        for (title, selector, key) in [
+            (L10n.menuEditCut, "cut:", "x"),
+            (L10n.menuEditCopy, "copy:", "c"),
+            (L10n.menuEditPaste, "paste:", "v"),
+            (L10n.menuEditSelectAll, "selectAll:", "a"),
+        ] {
             editMenu.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
         }
         editItem.submenu = editMenu; mainMenu.addItem(editItem)
@@ -2129,10 +2153,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(permissionsItem)
         }
 
+        if let word = lastLearnedWord, !SettingsManager.shared.hasLearnedExclusion(for: word) {
+            lastLearnedWord = nil
+        }
+
+        let undoLearnedItem = NSMenuItem(
+            title: lastLearnedWord.map(L10n.menuUndoLastLearnedWord) ?? L10n.menuUndoLastLearned,
+            action: #selector(undoLastLearned(_:)),
+            keyEquivalent: ""
+        )
+        undoLearnedItem.tag = Self.undoLearnedItemTag
+        undoLearnedItem.target = self
+        undoLearnedItem.isHidden = lastLearnedWord == nil
+        menu.addItem(undoLearnedItem)
+
+        let resumeDirectItem = NSMenuItem(
+            title: resumeMenuTitle(),
+            action: #selector(resumeFromPause),
+            keyEquivalent: ""
+        )
+        resumeDirectItem.tag = Self.resumeDirectTag
+        resumeDirectItem.target = self
+        resumeDirectItem.isHidden = !SettingsManager.shared.isPaused
+        menu.addItem(resumeDirectItem)
+
         let pauseItem = NSMenuItem(title: SettingsManager.shared.isPaused ? L10n.menuResume : L10n.menuPause,
                                    action: nil, keyEquivalent: "")
         pauseItem.tag = Self.pauseParentTag
         pauseItem.submenu = NSMenu()
+        pauseItem.isHidden = SettingsManager.shared.isPaused
         menu.addItem(pauseItem)
 
         let appModeItem = NSMenuItem(title: L10n.menuForCurrentApp("—"), action: nil, keyEquivalent: "")
@@ -2150,7 +2199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if #available(macOS 27.0, *) { settingsItem.preferredImageVisibility = .hidden }
         #endif
         menu.addItem(settingsItem)
-        let helpItem = NSMenuItem(title: L10n.languageCode == "ru" ? "справка" : "help", action: #selector(showHelp), keyEquivalent: "")
+        let helpItem = NSMenuItem(title: L10n.menuHelp, action: #selector(showHelp), keyEquivalent: "")
         helpItem.target = self
         menu.addItem(helpItem)
         if UpdateChecker.isConfigured {
@@ -2263,6 +2312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let layoutParentTag = 740
     private static let pauseParentTag = 745
     private static let appModeParentTag = 746
+    private static let resumeDirectTag = 751
     private static let appModeNormalTag = 1
     private static let appModeManualTag = 2
     private static let appModeOffTag = 3
@@ -2332,12 +2382,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.isEnabled = layoutPresentation.snapshot.sources.contains { $0.id == sourceID }
             }
         }
+        if let word = lastLearnedWord, !SettingsManager.shared.hasLearnedExclusion(for: word) {
+            lastLearnedWord = nil
+        }
+        if let undoItem = menu.item(withTag: Self.undoLearnedItemTag) {
+            undoItem.isHidden = lastLearnedWord == nil
+            if let word = lastLearnedWord {
+                undoItem.title = L10n.menuUndoLastLearnedWord(word)
+            }
+        }
+        if let resume = menu.item(withTag: Self.resumeDirectTag) {
+            resume.isHidden = !SettingsManager.shared.isPaused
+            resume.title = resumeMenuTitle()
+        }
         if let pause = menu.item(withTag: Self.pauseParentTag) {
+            pause.isHidden = SettingsManager.shared.isPaused
             pause.title = SettingsManager.shared.isPaused ? L10n.menuResume : L10n.menuPause
             for item in pause.submenu?.items ?? [] {
                 item.isEnabled = item.tag == 0 ? SettingsManager.shared.isPaused : !SettingsManager.shared.isPaused
             }
         }
+    }
+
+    private func resumeMenuTitle() -> String {
+        guard SettingsManager.shared.isPaused,
+              let deadline = SettingsManager.shared.pauseDeadline else {
+            return L10n.menuResume
+        }
+        let remaining = max(1, Int(ceil(deadline.timeIntervalSinceNow / 60.0)))
+        return L10n.menuResumeRemaining(remaining)
+    }
+
+    @objc private func resumeFromPause() {
+        setPaused(false)
     }
 
     private func rebuildPauseSubmenu(_ item: NSMenuItem?) {
@@ -2377,6 +2454,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             option.isEnabled = item.isEnabled
             submenu.addItem(option)
         }
+
+        let sources = layoutPresentation.snapshot.sources
+        if !sources.isEmpty, mode != Self.appModeOffTag {
+            submenu.addItem(.separator())
+            let header = NSMenuItem(title: L10n.menuPinLayoutHeader, action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            submenu.addItem(header)
+
+            let pinnedID = SettingsManager.shared.pinnedLayoutsByApp[bundleID]
+            let unpinItem = NSMenuItem(title: L10n.menuPinLayoutNone, action: #selector(selectPinnedAppLayout(_:)), keyEquivalent: "")
+            unpinItem.target = self
+            unpinItem.representedObject = [bundleID, ""]
+            unpinItem.state = pinnedID == nil ? .on : .off
+            submenu.addItem(unpinItem)
+
+            for source in sources {
+                let pinItem = NSMenuItem(
+                    title: L10n.menuPinLayoutOption("\(source.badge) \(source.name)"),
+                    action: #selector(selectPinnedAppLayout(_:)),
+                    keyEquivalent: ""
+                )
+                pinItem.target = self
+                pinItem.representedObject = [bundleID, source.id]
+                pinItem.state = pinnedID == source.id ? .on : .off
+                submenu.addItem(pinItem)
+            }
+        }
+    }
+
+    @objc private func selectPinnedAppLayout(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
+        let bundleID = pair[0]
+        let layoutID = pair[1]
+        if layoutID.isEmpty {
+            SettingsManager.shared.unpinLayout(for: bundleID)
+        } else {
+            SettingsManager.shared.pinLayout(layoutID, for: bundleID)
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID,
+               LayoutSwitcher.currentLayoutID() != layoutID {
+                LayoutSwitcher.switchTo(layoutID: layoutID)
+            }
+        }
+        syncPerAppLayoutManager()
+        settingsController.refreshPerAppSummary()
+        updateStatusIcon()
+        rebuildMenu()
     }
 
     private func currentAppMode(_ bundleID: String) -> Int {
@@ -2401,6 +2524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if sender.tag == Self.appModeOffTag { allActions.append(bundleID) }
         SettingsManager.shared.deniedApps = denied
         SettingsManager.shared.allActionsDeniedApps = allActions
+        settingsController.reloadExceptionLists()
         keyboardMonitor.markConverted()
         textConverter.clearState()
         updateStatusIcon()
@@ -2476,30 +2600,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Бейдж отражает текущую раскладку независимо от состояния автокоррекции.
         let changed = lastSourceShown != layoutPresentation.snapshot.selectedID
         lastSourceShown = layoutPresentation.snapshot.selectedID
-        let autoEnabled = SettingsManager.shared.autoSwitchEnabled
-            && SettingsManager.shared.autoConvert
+        let isAvailable = SettingsManager.shared.autoSwitchEnabled
             && !SettingsManager.shared.isPaused
             && !secureInputStatus.isActive
             && AXIsProcessTrusted()
             && CGPreflightListenEventAccess()
+        let autoEnabled = isAvailable && SettingsManager.shared.autoConvert
         // Template artwork lets the menu bar apply inactive-display and pressed styling.
+        // Cross out and dim ONLY when the app is genuinely inactive (off, paused, secure input,
+        // or missing permissions). Manual-only mode stays crisp and readable.
         let font = NSFont.systemFont(ofSize: 13, weight: .medium)
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        if !autoEnabled { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if !isAvailable { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         let text = NSAttributedString(string: badge, attributes: attributes)
-        let size = NSSize(width: ceil(text.size().width) + 2, height: 18)
+        let dotSpace: CGFloat = (isAvailable && !autoEnabled) ? 4 : 0
+        let size = NSSize(width: ceil(text.size().width) + 2 + dotSpace, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             text.draw(at: NSPoint(x: 1, y: (rect.height - text.size().height) / 2))
+            if isAvailable && !autoEnabled {
+                // Subtle corner dot distinguishes intentional manual-only mode from full auto.
+                NSColor.black.withAlphaComponent(0.55).setFill()
+                NSBezierPath(ovalIn: NSRect(x: rect.maxX - 3.5, y: 3, width: 2.5, height: 2.5)).fill()
+            }
             return true
         }
         image.isTemplate = true
         statusItem.button?.title = ""
         statusItem.button?.image = image
         statusItem.button?.imagePosition = .imageOnly
-        statusItem.button?.appearsDisabled = !autoEnabled
-        let description = secureInputStatus.isActive
-            ? "multiswitcher · \(secureInputMenuTitle)"
-            : "multiswitcher · \(L10n.menuLayout): \(badge)"
+        statusItem.button?.appearsDisabled = !isAvailable
+        let description: String
+        if secureInputStatus.isActive {
+            description = "multiswitcher · \(secureInputMenuTitle)"
+        } else if isAvailable && !autoEnabled {
+            description = "multiswitcher · \(L10n.menuLayout): \(badge) (\(L10n.menuManualOnlyStatus))"
+        } else {
+            description = "multiswitcher · \(L10n.menuLayout): \(badge)"
+        }
         statusItem.button?.toolTip = description
         statusItem.button?.setAccessibilityLabel(description)
         if changed { caretIndicator?.layoutChanged() }
@@ -2597,9 +2734,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func undoLastLearned(_ sender: NSMenuItem) {
-        guard SettingsManager.shared.undoLastLearnedExclusion() != nil else { return }
+        guard let word = lastLearnedWord else { return }
+        let removed = SettingsManager.shared.undoLearnedExclusion(word)
         lastLearnedWord = nil
         rebuildMenu()
+        guard removed else { return }
+        NotificationCenter.default.post(name: .multiSwitcherLearningDidChange, object: nil)
         learningNotice.show(title: L10n.learningRemovedTitle, body: L10n.learningRemovedBody,
                             near: statusItem?.button)
     }

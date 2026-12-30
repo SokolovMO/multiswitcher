@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @MainActor
-final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private enum Column {
         static let word = NSUserInterfaceItemIdentifier("learning.word")
         static let count = NSUserInterfaceItemIdentifier("learning.count")
@@ -32,7 +32,7 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
     private var visibleEntries: [LearningEntry] = []
     private var selectedFilter: Filter = .candidates
     var onPreferredHeightChange: ((CGFloat) -> Void)?
-    var preferredHeight: CGFloat { min(418, max(194, CGFloat(visibleEntries.count) * 27 + 102)) }
+    var preferredHeight: CGFloat { min(418, max(194, CGFloat(visibleEntries.count) * 27 + 72)) }
 
     override init() {
         super.init()
@@ -49,7 +49,8 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
         let root = NSView(frame: frame)
         root.autoresizesSubviews = true
 
-        searchField.frame = NSRect(x: 0, y: frame.height - 30, width: frame.width, height: 28)
+        let filterWidth: CGFloat = min(180, max(130, frame.width * 0.36))
+        searchField.frame = NSRect(x: 0, y: frame.height - 30, width: max(120, frame.width - filterWidth - 8), height: 28)
         searchField.autoresizingMask = [.width, .minYMargin]
         searchField.placeholderString = L10n.learningSearch
         searchField.setAccessibilityLabel(L10n.learningSearch)
@@ -58,8 +59,8 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
         searchField.action = #selector(searchChanged)
         root.addSubview(searchField)
 
-        filterPopup.frame = NSRect(x: 0, y: frame.height - 62, width: min(210, frame.width), height: 26)
-        filterPopup.autoresizingMask = [.minYMargin, .maxXMargin]
+        filterPopup.frame = NSRect(x: frame.width - filterWidth, y: frame.height - 29, width: filterWidth, height: 26)
+        filterPopup.autoresizingMask = [.minXMargin, .minYMargin]
         addFilter(L10n.learningFilterCandidates, filter: .candidates)
         addFilter(L10n.learningFilterActive, filter: .active)
         addFilter(L10n.learningFilterImported, filter: .imported)
@@ -70,7 +71,7 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
         root.addSubview(filterPopup)
 
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 34, width: frame.width,
-                                               height: max(50, frame.height - 102)))
+                                               height: max(50, frame.height - 72)))
         scroll.autoresizingMask = [.width, .height]
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -83,10 +84,13 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
         table.autoresizingMask = [.width]
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.allowsMultipleSelection = true
+        table.target = self
+        table.doubleAction = #selector(tableDoubleClicked)
         table.onDeleteSelection = { [weak self] in self?.forgetSelected() }
         let menu = NSMenu()
-        let item = NSMenuItem(title: L10n.learningForget, action: #selector(forgetSelected), keyEquivalent: "")
-        item.target = self; menu.addItem(item); table.menu = menu
+        menu.delegate = self
+        menu.autoenablesItems = false
+        table.menu = menu
         table.dataSource = self
         table.delegate = self
         table.rowHeight = 24
@@ -242,7 +246,70 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
 
     func reloadFromStore() {
         entries = SettingsManager.shared.learningEntries
+        updateFilterTitles()
         applySearchAndFilter()
+    }
+
+    private func updateFilterTitles() {
+        let candidates = entries.filter { !$0.isExcluded && $0.origin == .local }.count
+        let active = entries.filter(\.isExcluded).count
+        let imported = entries.filter { $0.origin == .punto }.count
+        let allCount = entries.count
+        let titles = [
+            "\(L10n.learningFilterCandidates) (\(candidates))",
+            "\(L10n.learningFilterActive) (\(active))",
+            "\(L10n.learningFilterImported) (\(imported))",
+            "\(L10n.learningFilterAll) (\(allCount))",
+        ]
+        for (index, title) in titles.enumerated() {
+            filterPopup.item(at: index)?.title = title
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let selected = selectedEntries()
+        guard !selected.isEmpty else { return }
+        if selected.count == 1, let entry = selected.first, entry.isExcluded {
+            let showRule = NSMenuItem(title: L10n.uiShowRule, action: #selector(showSelectedRule), keyEquivalent: "")
+            showRule.target = self
+            menu.addItem(showRule)
+            menu.addItem(.separator())
+        } else {
+            let candidates = selected.filter(isManualCandidate)
+            if !candidates.isEmpty {
+                let title = candidates.count > 1
+                    ? "\(L10n.learningConfirmManual) (\(candidates.count))"
+                    : L10n.learningConfirmManual
+                let confirm = NSMenuItem(title: title, action: #selector(confirmSelectedCandidate), keyEquivalent: "")
+                confirm.target = self
+                menu.addItem(confirm)
+                menu.addItem(.separator())
+            }
+        }
+        let forgetTitle = selected.count > 1 ? "\(L10n.learningForget) (\(selected.count))" : L10n.learningForget
+        let forget = NSMenuItem(title: forgetTitle, action: #selector(forgetSelected), keyEquivalent: "")
+        forget.target = self
+        menu.addItem(forget)
+    }
+
+    @objc private func tableDoubleClicked() {
+        let row = table.clickedRow
+        guard visibleEntries.indices.contains(row) else { return }
+        let entry = visibleEntries[row]
+        if entry.isExcluded {
+            onShowRule?(entry.word)
+        } else if isManualCandidate(entry) {
+            if SettingsManager.shared.confirmManualLearningCandidate(entry.word) {
+                reloadFromStore()
+            }
+        }
+    }
+
+    private func selectedEntries() -> [LearningEntry] {
+        table.selectedRowIndexes.compactMap { row in
+            visibleEntries.indices.contains(row) ? visibleEntries[row] : nil
+        }
     }
 
     func focusList() {
@@ -338,10 +405,9 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     @objc private func confirmSelectedCandidate() {
-        let row = table.selectedRow
-        guard visibleEntries.indices.contains(row),
-              isManualCandidate(visibleEntries[row]),
-              SettingsManager.shared.confirmManualLearningCandidate(visibleEntries[row].word) else { return }
+        let words = selectedEntries().filter(isManualCandidate).map(\.word)
+        guard !words.isEmpty,
+              SettingsManager.shared.confirmManualLearningCandidates(words) > 0 else { return }
         reloadFromStore()
     }
 
@@ -380,19 +446,19 @@ final class LearningListEditor: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func updateActionButtons() {
-        let singleSelection = table.selectedRowIndexes.count == 1
-        let active = singleSelection && visibleEntries.indices.contains(table.selectedRow) && visibleEntries[table.selectedRow].isExcluded
-        ruleButton.isHidden = !active
-        ruleButton.isEnabled = active
-        confirmButton.isHidden = active
-        guard visibleEntries.indices.contains(table.selectedRow) else {
+        let selected = selectedEntries()
+        let singleActive = selected.count == 1 && selected[0].isExcluded
+        ruleButton.isHidden = !singleActive
+        ruleButton.isEnabled = singleActive
+        confirmButton.isHidden = singleActive
+        guard !selected.isEmpty else {
             forgetButton.isEnabled = false
             confirmButton.isEnabled = false
             return
         }
-        let selected = visibleEntries[table.selectedRow]
         forgetButton.isEnabled = true
-        confirmButton.isEnabled = singleSelection && isManualCandidate(selected)
+        let readyCandidates = selected.filter(isManualCandidate)
+        confirmButton.isEnabled = !readyCandidates.isEmpty && !singleActive
     }
 
     private func isManualCandidate(_ entry: LearningEntry) -> Bool {

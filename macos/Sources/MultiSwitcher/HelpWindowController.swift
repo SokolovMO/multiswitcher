@@ -9,7 +9,7 @@ import MultiSwitcherCore
         let window = MultiBoundedWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 440),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = L10n.languageCode == "ru" ? "справка multiswitcher" : "multiswitcher help"
+        window.title = L10n.helpWindowTitle
         window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false; window.collectionBehavior = [.managed, .fullScreenNone]
         let host = NSHostingView(rootView: HelpView(openSettings: openSettings, close: { [weak window] in window?.close() }))
@@ -19,11 +19,18 @@ import MultiSwitcherCore
     }
     required init?(coder: NSCoder) { fatalError("not supported") }
     func present() {
+        refreshContent()
+        showWindow(nil); NSApp.activate(ignoringOtherApps: true)
+    }
+    func reloadLocalization() {
+        refreshContent()
+    }
+    private func refreshContent() {
+        window?.title = L10n.helpWindowTitle
         if let window, let host = window.contentView as? NSHostingView<HelpView> {
             host.rootView = HelpView(openSettings: openSettings, close: { [weak window] in window?.close() })
         }
         window?.appearance = NSApp.appearance
-        showWindow(nil); NSApp.activate(ignoringOtherApps: true)
     }
 }
 
@@ -31,49 +38,64 @@ private struct HelpView: View {
     let openSettings: () -> Void
     let close: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var ru: Bool { L10n.languageCode == "ru" }
-    private func text(_ ru: String, _ en: String) -> String { self.ru ? ru : en }
     private func shortcut(_ key: String, right: Bool, twice: Bool) -> String {
-        let names = ["option": "option", "command": "command", "control": "control", "shift": "shift", "capsLock": "caps lock"]
+        let names = [
+            "option": "⌥ Option",
+            "command": "⌘ Command",
+            "control": "⌃ Control",
+            "shift": "⇧ Shift",
+            "capsLock": "⇪ Caps Lock",
+            "option+shift": "⌥ + ⇧",
+            "command+shift": "⌘ + ⇧",
+            "control+shift": "⌃ + ⇧",
+            "command+option": "⌘ + ⌥",
+            "control+option": "⌃ + ⌥",
+        ]
+        let isCombo = key.contains("+")
         let label = names[key] ?? key.replacingOccurrences(of: "+", with: " + ")
-        return (right ? text("правая ", "right ") : "") + label + (twice ? text(" · двойное нажатие", " · double tap") : "")
+        let sidePrefix = (right && !isCombo) ? (L10n.languageCode == "ru" ? "правая " : "right ") : ""
+        let tapSuffix = twice ? " · \(L10n.settingsTriggerDoubleTap)" : ""
+        return sidePrefix + label + tapSuffix
     }
     var body: some View {
         let settings = SettingsManager.shared
         let convert = shortcut(settings.triggerKey, right: settings.triggerRightOnly, twice: settings.triggerDoubleTap)
         let layout = TriggerConfig.switchHotkey() == nil
-            ? text("переключайте раскладку через меню в трее или системной клавишей.", "choose a layout in the menu bar or use your system shortcut.")
+            ? L10n.helpStep2DefaultDetail
             : shortcut(settings.switchHotkey, right: settings.switchRightOnly, twice: settings.switchDoubleTap)
         VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 16) {
-                Image(nsImage: MultiBrandIcon.switcher).resizable().frame(width: 52, height: 52).accessibilityHidden(true)
+            HStack(spacing: 14) {
+                Image(nsImage: MultiBrandIcon.flatMark(appName: "multiswitcher", size: 44))
+                    .resizable()
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(text("справка multiswitcher", "multiswitcher help")).font(.system(size: 22, weight: .semibold))
-                    Text(text("правильная раскладка без лишних действий", "the right layout with fewer steps")).font(.system(size: 12)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
+                    Text(L10n.helpWindowTitle).font(.system(size: 22, weight: .semibold))
+                    Text(L10n.helpSubtitle).font(.system(size: 12)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
                 }
             }
             ScrollView {
                 HStack(alignment: .top, spacing: 12) {
-                    MultiInstructionCard(number: "1", title: text("исправить текст", "correct text"),
-                        detail: text("нажмите ", "press ") + convert + text(" для конверсии. автоматическое исправление включается в настройках.", " to convert. enable automatic correction in settings."),
+                    MultiInstructionCard(number: "1", title: L10n.helpStep1Title,
+                        detail: L10n.helpStep1Detail(convert),
                         symbol: "keyboard", reduceMotion: reduceMotion)
-                    MultiInstructionCard(number: "2", title: text("управлять раскладкой", "choose a layout"),
+                    MultiInstructionCard(number: "2", title: L10n.helpStep2Title,
                         detail: layout, symbol: "globe", reduceMotion: reduceMotion)
-                    MultiInstructionCard(number: "3", title: text("настроить работу", "make it yours"),
-                        detail: text("проверьте разрешения macos. исключения, правила и обучение доступны в настройках; пауза — в трее.", "check macos permissions. find exceptions, rules and learning in settings; pause from the menu bar."),
+                    MultiInstructionCard(number: "3", title: L10n.helpStep3Title,
+                        detail: L10n.helpStep3Detail,
                         symbol: "slider.horizontal.3", reduceMotion: reduceMotion)
                 }.frame(minHeight: 205)
                 if TriggerConfig.caseHotkey() != nil {
-                    Text(text("смена регистра: ", "change case: ") + shortcut(settings.caseHotkey, right: settings.caseRightOnly, twice: settings.caseDoubleTap))
+                    Text(L10n.helpCaseShortcut(shortcut(settings.caseHotkey, right: settings.caseRightOnly, twice: settings.caseDoubleTap)))
                         .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
                 }
             }
-            Text(text("⌘, открывает настройки, когда окно приложения активно. закрытие окна оставляет multiswitcher работать в фоне.", "⌘, opens settings while the app window is active. closing the window keeps multiswitcher running in the background."))
+            Text(L10n.helpFooter)
                 .font(.system(size: 11)).foregroundStyle(Color(nsColor: MultiDesign.secondary))
             HStack {
-                Button(text("настройки", "settings"), action: openSettings).buttonStyle(MultiActionButtonStyle()).keyboardShortcut(",", modifiers: .command)
+                Button(L10n.helpSettingsButton, action: openSettings).buttonStyle(MultiActionButtonStyle()).keyboardShortcut(",", modifiers: .command)
                 Spacer()
-                Button(text("закрыть", "close"), action: close).buttonStyle(MultiActionButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
+                Button(L10n.helpCloseButton, action: close).buttonStyle(MultiActionButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
             }
         }.padding(24).foregroundStyle(Color(nsColor: MultiDesign.ink)).background(Color(nsColor: MultiDesign.canvas))
             .onExitCommand(perform: close)

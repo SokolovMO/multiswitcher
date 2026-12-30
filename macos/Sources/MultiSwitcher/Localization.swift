@@ -365,6 +365,83 @@ enum L10n {
     static var noticeSettingsHint: String { s("notice.settings.hint") }
     static var noticeFailedTitle: String { s("notice.failed.title") }
     static var noticeFailedBody: String { s("notice.failed.body") }
+    static var settingsTabAppearance: String { s("settings.tab.appearance") }
+    static var settingsKeySound: String { s("settings.keySound") }
+    static var settingsKeySoundHint: String { s("settings.keySound.hint") }
+    static var settingsLearningEnabled: String { s("settings.learning.enabled") }
+    static var settingsLearningEnabledHint: String { s("settings.learning.enabled.hint") }
+    static var settingsPerAppReset: String { s("settings.perAppLayout.reset") }
+    static func settingsPerAppSummary(_ remembered: Int, pinned: Int) -> String {
+        String(format: s("settings.perAppLayout.summary"), remembered, pinned)
+    }
+    static var settingsTriggerComboSideHint: String { s("settings.trigger.comboSideHint") }
+    static var menuHelp: String { s("menu.help") }
+    static var menuManualOnlyStatus: String { s("menu.manualOnly") }
+    static func menuResumeRemaining(_ minutes: Int) -> String {
+        String(format: s("menu.resume.remaining"), minutes)
+    }
+    static func menuUndoLastLearnedWord(_ word: String) -> String {
+        String(format: s("menu.undoLastLearned.word"), word)
+    }
+    static var menuPinLayoutHeader: String { s("menu.pinLayout.header") }
+    static var menuPinLayoutNone: String { s("menu.pinLayout.none") }
+    static func menuPinLayoutOption(_ label: String) -> String {
+        String(format: s("menu.pinLayout.option"), label)
+    }
+    static var menuEdit: String { s("menu.edit") }
+    static var menuEditUndo: String { s("menu.edit.undo") }
+    static var menuEditRedo: String { s("menu.edit.redo") }
+    static var menuEditCut: String { s("menu.edit.cut") }
+    static var menuEditCopy: String { s("menu.edit.copy") }
+    static var menuEditPaste: String { s("menu.edit.paste") }
+    static var menuEditSelectAll: String { s("menu.edit.selectAll") }
+    static var exceptionsWildcardAll: String { s("exceptions.wildcard.all") }
+    static var exceptionsProtectedTooltip: String { s("exceptions.protected.tooltip") }
+    static var exceptionsAddRunning: String { s("exceptions.add.running") }
+    static var exceptionsAddRunningEmpty: String { s("exceptions.add.runningEmpty") }
+    static var exceptionsAddFromFinder: String { s("exceptions.add.fromFinder") }
+    static func exceptionsShowUninstalled(_ count: Int) -> String {
+        String(format: s("exceptions.showUninstalled"), count)
+    }
+    static var exceptionsHideUninstalled: String { s("exceptions.hideUninstalled") }
+    static func exceptionsCount(_ count: Int, apps: Bool) -> String {
+        String(format: s(apps ? "exceptions.count.apps" : "exceptions.count.words"), count)
+    }
+    static var userRulesEnable: String { s("userRules.enable") }
+    static var userRulesDisable: String { s("userRules.disable") }
+    static var userRulesDuplicateForEdit: String { s("userRules.duplicateForEdit") }
+    static func userRulesDeleteMultipleTitle(_ count: Int) -> String {
+        String(format: s("userRules.delete.multiple.title"), count)
+    }
+    static func userRulesDeleteMultipleMessage(_ preview: String) -> String {
+        String(format: s("userRules.delete.multiple.message"), preview)
+    }
+    static var helpWindowTitle: String { s("help.window.title") }
+    static var helpSubtitle: String { s("help.subtitle") }
+    static var helpStep1Title: String { s("help.step1.title") }
+    static func helpStep1Detail(_ shortcut: String) -> String {
+        String(format: s("help.step1.detail"), shortcut)
+    }
+    static var helpStep2Title: String { s("help.step2.title") }
+    static var helpStep2DefaultDetail: String { s("help.step2.defaultDetail") }
+    static var helpStep3Title: String { s("help.step3.title") }
+    static var helpStep3Detail: String { s("help.step3.detail") }
+    static func helpCaseShortcut(_ shortcut: String) -> String {
+        String(format: s("help.caseShortcut"), shortcut)
+    }
+    static var helpFooter: String { s("help.footer") }
+    static var helpSettingsButton: String { s("help.button.settings") }
+    static var helpCloseButton: String { s("help.button.close") }
+    static var guideTitle: String { s("guide.title") }
+    static var guideSubtitle: String { s("guide.subtitle") }
+    static var guideDone: String { s("guide.done") }
+    static var settingsSubtitleGeneral: String { s("settings.subtitle.general") }
+    static var settingsSubtitleAutocorrection: String { s("settings.subtitle.autocorrection") }
+    static var settingsSubtitleRules: String { s("settings.subtitle.rules") }
+    static var settingsSubtitleLearning: String { s("settings.subtitle.learning") }
+    static var settingsSubtitleAdvanced: String { s("settings.subtitle.advanced") }
+    static var settingsSubtitleAppearance: String { s("settings.subtitle.appearance") }
+    static var settingsSubtitleAbout: String { s("settings.subtitle.about") }
 
     // MARK: - Language names (для выпадающего списка)
 
@@ -471,7 +548,7 @@ enum L10n {
             "settings.permissions.ready": "macOS permissions are ready for keyboard conversion.",
             "settings.permissions.missing": "Keyboard conversion and shortcuts are paused. Not enabled: %@. You can set them up later.",
             "settings.permissions.review": "Setup Guide…",
-            "settings.trigger": "Trigger:",
+            "settings.trigger": "Trigger",
             "settings.triggerRightOnly": "Right key only",
             "settings.triggerDoubleTap": "Double tap",
             "settings.triggerHint": "Tap the chosen key by itself, without other keys.",
@@ -690,8 +767,8 @@ enum L10n {
             "settings.convertWholeLine.hint": "The trigger selects the current line up to the cursor and converts it (fixing only the mis-typed words). Handy in terminals and when several words are typed in the wrong layout. Off: only the last word is converted.",
             "settings.smartConversion": "Smart selection conversion",
             "settings.smartConversion.hint": "Fixes only words supported as mistyped and preserves correct text and known names (for example, “ghbdtn купи iphone” → “привет купи iPhone”). Off: uses a simple one-way conversion.",
-            "settings.layout1": "Layout 1:",
-            "settings.layout2": "Layout 2:",
+            "settings.layout1": "Layout 1",
+            "settings.layout2": "Layout 2",
             "settings.autoDetect": "Auto-detect",
             "settings.debugLog": "Debug logging",
             "settings.debugLog.hint": "Detailed logs are off by default. Enable them only while reproducing a problem, then turn them off. Typed text is not recorded.",
@@ -734,6 +811,64 @@ enum L10n {
             "notice.configure": "Configure notifications…",
             "learning.manualCandidate.notice": "Confirm the new exception in Learning.",
             "learning.manual.progress.notice": "Switch this word there and back with Option once more.",
+            "settings.tab.appearance": "Appearance",
+            "settings.keySound": "Play sound on layout switch",
+            "settings.keySound.hint": "Plays a short distinct click on the first letter typed after switching layouts.",
+            "settings.learning.enabled": "Enable self-learning",
+            "settings.learning.enabled.hint": "Learns words you undo after automatic correction and tracks manual Option toggles as review candidates.",
+            "settings.perAppLayout.reset": "Reset remembered layouts",
+            "settings.perAppLayout.summary": "Remembered: %d · Pinned: %d",
+            "settings.trigger.comboSideHint": "Key combinations accept both left and right modifier keys.",
+            "menu.help": "Help",
+            "menu.manualOnly": "manual only",
+            "menu.resume.remaining": "Resume (%d min left)",
+            "menu.undoLastLearned.word": "Undo learned exception “%@”",
+            "menu.pinLayout.header": "Pin default layout",
+            "menu.pinLayout.none": "Don’t pin (remember last)",
+            "menu.pinLayout.option": "Always %@",
+            "menu.edit": "Edit",
+            "menu.edit.undo": "Undo",
+            "menu.edit.redo": "Redo",
+            "menu.edit.cut": "Cut",
+            "menu.edit.copy": "Copy",
+            "menu.edit.paste": "Paste",
+            "menu.edit.selectAll": "Select All",
+            "exceptions.wildcard.all": "(all)",
+            "exceptions.protected.tooltip": "Protected password manager — cannot be removed for security.",
+            "exceptions.add.running": "Running apps",
+            "exceptions.add.runningEmpty": "All running apps are already in the list",
+            "exceptions.add.fromFinder": "Choose application…",
+            "exceptions.showUninstalled": "Show uninstalled (%d)",
+            "exceptions.hideUninstalled": "Hide uninstalled",
+            "exceptions.count.apps": "%d apps",
+            "exceptions.count.words": "%d words",
+            "userRules.enable": "Enable rule",
+            "userRules.disable": "Disable rule",
+            "userRules.duplicateForEdit": "Duplicate as user rule…",
+            "userRules.delete.multiple.title": "Delete selected rules (%d)?",
+            "userRules.delete.multiple.message": "%@",
+            "help.window.title": "MultiSwitcher Help",
+            "help.subtitle": "The right layout with fewer steps",
+            "help.step1.title": "Correct text",
+            "help.step1.detail": "Press %@ to convert. Enable automatic correction in Settings.",
+            "help.step2.title": "Choose a layout",
+            "help.step2.defaultDetail": "Choose a layout in the menu bar or use your system shortcut.",
+            "help.step3.title": "Make it yours",
+            "help.step3.detail": "Check macOS permissions. Find exceptions, rules and learning in Settings; pause from the menu bar.",
+            "help.caseShortcut": "Change case: %@",
+            "help.footer": "⌘, opens Settings while an app window is active. Closing the window keeps MultiSwitcher running in the background.",
+            "help.button.settings": "Settings",
+            "help.button.close": "Close",
+            "guide.title": "Let’s enable automatic conversion",
+            "guide.subtitle": "Two macOS permissions and you can start typing",
+            "guide.done": "Done",
+            "settings.subtitle.general": "Hotkeys, layout pair and startup",
+            "settings.subtitle.autocorrection": "Automatic fixes, cursor indicator and app exceptions",
+            "settings.subtitle.rules": "Explicit exceptions, forced conversions and replacements",
+            "settings.subtitle.learning": "Review candidates and learned word exclusions",
+            "settings.subtitle.advanced": "Selection mode, notifications, dictionaries and diagnostics",
+            "settings.subtitle.appearance": "Light, graphite and nothing extra",
+            "settings.subtitle.about": "A helper for keyboard layouts and text correction",
         ],
 
         // ========== РУССКИЙ ==========
@@ -785,7 +920,7 @@ enum L10n {
             "settings.permissions.ready": "Разрешения macOS готовы для автопереключения.",
             "settings.permissions.missing": "Клавиатурная конвертация и сочетания приостановлены. Не включено: %@. Настроить можно позже.",
             "settings.permissions.review": "Инструкция…",
-            "settings.trigger": "Триггер:",
+            "settings.trigger": "Триггер",
             "settings.triggerRightOnly": "Только правая клавиша",
             "settings.triggerDoubleTap": "Двойной тап",
             "settings.triggerHint": "Нажимайте выбранную клавишу отдельно, без других клавиш.",
@@ -1004,8 +1139,8 @@ enum L10n {
             "settings.convertWholeLine.hint": "Триггер сам выделяет строку до курсора и конвертирует её (чинит только слова не в той раскладке). Удобно в терминале и когда несколько слов набрано не в той раскладке. Выключено: конвертируется только последнее слово.",
             "settings.smartConversion": "Умная конверсия выделения",
             "settings.smartConversion.hint": "Исправляет неверную раскладку, сохраняя правильные слова и названия.",
-            "settings.layout1": "Раскладка 1:",
-            "settings.layout2": "Раскладка 2:",
+            "settings.layout1": "Раскладка 1",
+            "settings.layout2": "Раскладка 2",
             "settings.autoDetect": "Автоопределение",
             "settings.debugLog": "Режим отладки",
             "settings.debugLog.hint": "Подробный журнал по умолчанию выключен. Включайте его только на время воспроизведения ошибки и выключайте после проверки. Набранный текст не записывается.",
@@ -1048,6 +1183,64 @@ enum L10n {
             "notice.configure": "Настроить уведомления…",
             "learning.manualCandidate.notice": "Подтвердите новое исключение в разделе «Обучение».",
             "learning.manual.progress.notice": "Ещё раз переключите это слово туда и обратно через Option.",
+            "settings.tab.appearance": "Оформление",
+            "settings.keySound": "Звук при смене раскладки",
+            "settings.keySound.hint": "Короткий разный звук на первой букве после переключения раскладки.",
+            "settings.learning.enabled": "Включить самообучение",
+            "settings.learning.enabled.hint": "Запоминает слова, которые вы откатываете после автокоррекции, и собирает ручные переключения Option в кандидаты.",
+            "settings.perAppLayout.reset": "Сбросить запомненные",
+            "settings.perAppLayout.summary": "Запомнено: %d · Закреплено: %d",
+            "settings.trigger.comboSideHint": "Сочетания из двух клавиш работают с любой стороны клавиатуры.",
+            "menu.help": "Справка",
+            "menu.manualOnly": "только вручную",
+            "menu.resume.remaining": "Возобновить (осталось %d мин)",
+            "menu.undoLastLearned.word": "Отменить исключение «%@»",
+            "menu.pinLayout.header": "Закрепить раскладку",
+            "menu.pinLayout.none": "Не закреплять (помнить последнюю)",
+            "menu.pinLayout.option": "Всегда %@",
+            "menu.edit": "Правка",
+            "menu.edit.undo": "Отменить",
+            "menu.edit.redo": "Повторить",
+            "menu.edit.cut": "Вырезать",
+            "menu.edit.copy": "Копировать",
+            "menu.edit.paste": "Вставить",
+            "menu.edit.selectAll": "Выбрать всё",
+            "exceptions.wildcard.all": "(все)",
+            "exceptions.protected.tooltip": "Защищённый менеджер паролей — нельзя удалить из списка ради безопасности.",
+            "exceptions.add.running": "Запущенные приложения",
+            "exceptions.add.runningEmpty": "Все запущенные приложения уже в списке",
+            "exceptions.add.fromFinder": "Выбрать приложение…",
+            "exceptions.showUninstalled": "Показать неустановленные (%d)",
+            "exceptions.hideUninstalled": "Скрыть неустановленные",
+            "exceptions.count.apps": "Приложений: %d",
+            "exceptions.count.words": "Слов: %d",
+            "userRules.enable": "Включить правило",
+            "userRules.disable": "Выключить правило",
+            "userRules.duplicateForEdit": "Создать копию для правки…",
+            "userRules.delete.multiple.title": "Удалить выбранные правила (%d)?",
+            "userRules.delete.multiple.message": "%@",
+            "help.window.title": "Справка MultiSwitcher",
+            "help.subtitle": "Правильная раскладка без лишних действий",
+            "help.step1.title": "Исправить текст",
+            "help.step1.detail": "Нажмите %@ для конверсии. Автоматическое исправление включается в настройках.",
+            "help.step2.title": "Управлять раскладкой",
+            "help.step2.defaultDetail": "Переключайте раскладку через меню в трее или системной клавишей.",
+            "help.step3.title": "Настроить работу",
+            "help.step3.detail": "Проверьте разрешения macOS. Исключения, правила и обучение доступны в настройках; пауза — в трее.",
+            "help.caseShortcut": "Смена регистра: %@",
+            "help.footer": "⌘, открывает настройки, когда окно приложения активно. Закрытие окна оставляет MultiSwitcher работать в фоне.",
+            "help.button.settings": "Настройки",
+            "help.button.close": "Закрыть",
+            "guide.title": "Поможем включить автоконверсию",
+            "guide.subtitle": "Два разрешения macOS — и можно печатать",
+            "guide.done": "Готово",
+            "settings.subtitle.general": "Горячие клавиши, пара раскладок и запуск",
+            "settings.subtitle.autocorrection": "Автоисправление, индикатор у курсора и исключения приложений",
+            "settings.subtitle.rules": "Явные исключения, принудительная конверсия и замены",
+            "settings.subtitle.learning": "Кандидаты на исключение и выученные слова",
+            "settings.subtitle.advanced": "Режим выделения, уведомления, словари и диагностика",
+            "settings.subtitle.appearance": "Свет, графит и ничего лишнего",
+            "settings.subtitle.about": "Помощник для раскладки и исправления текста",
         ],
 
         // ========== DEUTSCH ==========
@@ -1123,8 +1316,8 @@ enum L10n {
             "settings.convertWholeLine.hint": "Der Trigger markiert die Zeile bis zum Cursor und konvertiert sie (korrigiert nur die falsch getippten Wörter). Praktisch im Terminal und wenn mehrere Wörter im falschen Layout getippt wurden. Aus: Nur das letzte Wort wird konvertiert.",
             "settings.smartConversion": "Intelligente Auswahl-Konvertierung",
             "settings.smartConversion.hint": "Korrigiert in einer Auswahl nur die falsch getippten Wörter und lässt bereits korrekten Text unangetastet (z. B. «iPhone стоит»). Aus: Die gesamte Auswahl wird nach dem aktiven Layout in eine Richtung umgedreht.",
-            "settings.layout1": "Layout 1:",
-            "settings.layout2": "Layout 2:",
+            "settings.layout1": "Layout 1",
+            "settings.layout2": "Layout 2",
             "settings.autoDetect": "Automatisch",
             "settings.debugLog": "Debug-Protokollierung",
             "settings.showLog": "Protokolldatei anzeigen",
@@ -1405,8 +1598,8 @@ enum L10n {
             "wizard.launchAtLogin.text": "Deseja que o MultiSwitcher inicie automaticamente quando você fizer login?\n\nVocê pode alterar isso depois nos Ajustes.",
             "wizard.yes": "Sim",
             "wizard.no": "Não",
-            "settings.layout1": "Layout 1:",
-            "settings.layout2": "Layout 2:",
+            "settings.layout1": "Layout 1",
+            "settings.layout2": "Layout 2",
             "settings.debugLog": "Registro de depuração",
             "settings.showLog": "Mostrar arquivo de log",
             "settings.sendLog": "Enviar log",
@@ -1862,8 +2055,8 @@ enum L10n {
             "settings.convertWholeLine.hint": "Трыгер сам вылучае радок да курсора і канвертуе яго (выпраўляе толькі словы не ў той раскладцы). Зручна ў тэрмінале і калі некалькі слоў набрана не ў той раскладцы. Выключана: канвертуецца толькі апошняе слова.",
             "settings.smartConversion": "Разумная канверсія вылучэння",
             "settings.smartConversion.hint": "Выпраўляе ў вылучэнні толькі словы не ў той раскладцы, а правільны тэкст пакідае (напр. «iPhone стоит»). Выключана: усё вылучэнне пераварочваецца ў адзін бок па бягучай раскладцы.",
-            "settings.layout1": "Раскладка 1:",
-            "settings.layout2": "Раскладка 2:",
+            "settings.layout1": "Раскладка 1",
+            "settings.layout2": "Раскладка 2",
             "settings.autoDetect": "Аўтавызначэнне",
             "settings.debugLog": "Рэжым адладкі",
             "settings.showLog": "Паказаць файл лога",

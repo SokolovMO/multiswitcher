@@ -321,26 +321,25 @@ final class GraphiteAlert: NSAlert {
 @MainActor
 final class GraphiteDialogPanel: NSPanel {
     private var cancelButton: GraphiteButton!
+    private let validationLabel = NSTextField(wrappingLabelWithString: "")
+    private let stackView: NSStackView
+    /// Return a localized error message to keep the dialog open without losing user input.
+    var onValidate: (() -> String?)?
+
     init(title: String, message: String, accessory: NSView, confirm: String, cancel: String) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 568, height: 430),
-            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        self.title = title
-        collectionBehavior = [.managed, .fullScreenNone]
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        appearance = NSApp.appearance
-        backgroundColor = DesignPalette.window
-        isReleasedWhenClosed = false
         let heading = NSTextField(labelWithString: title)
         heading.font = .systemFont(ofSize: 19, weight: .semibold)
         let hint = NSTextField(wrappingLabelWithString: message)
         hint.font = .systemFont(ofSize: 12)
         hint.textColor = DesignPalette.secondary
-        let cancelControl = GraphiteButton(title: cancel, target: self, action: #selector(finish(_:)))
+        validationLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        validationLabel.textColor = .systemRed
+        validationLabel.maximumNumberOfLines = 0
+        validationLabel.isHidden = true
+        let cancelControl = GraphiteButton(title: cancel, target: nil, action: nil)
         cancelControl.tag = 1001
         cancelControl.keyEquivalent = "\u{1b}"
-        cancelButton = cancelControl
-        let save = GraphiteButton(title: confirm, target: self, action: #selector(finish(_:)))
+        let save = GraphiteButton(title: confirm, target: nil, action: nil)
         save.tag = 1000
         save.keyEquivalent = "\r"
         let footer = NSStackView(views: [NSView(), cancelControl, save])
@@ -352,12 +351,28 @@ final class GraphiteDialogPanel: NSPanel {
             button.widthAnchor.constraint(equalToConstant: 104).isActive = true
             button.heightAnchor.constraint(equalToConstant: 30).isActive = true
         }
-        let stack = NSStackView(views: [heading, hint, accessory, footer])
+        let stack = NSStackView(views: [heading, hint, accessory, validationLabel, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.distribution = .fill
-        stack.spacing = 16
+        stack.spacing = 14
+        stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
+        self.stackView = stack
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 568, height: 430),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        cancelControl.target = self
+        cancelControl.action = #selector(finish(_:))
+        save.target = self
+        save.action = #selector(finish(_:))
+        cancelButton = cancelControl
+        self.title = title
+        collectionBehavior = [.managed, .fullScreenNone]
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        appearance = NSApp.appearance
+        backgroundColor = DesignPalette.window
+        isReleasedWhenClosed = false
         let root = contentView!
         root.addSubview(stack)
         for view in stack.arrangedSubviews {
@@ -368,7 +383,7 @@ final class GraphiteDialogPanel: NSPanel {
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
-            accessory.heightAnchor.constraint(equalToConstant: 240),
+            accessory.heightAnchor.constraint(equalToConstant: 244),
             footer.heightAnchor.constraint(equalToConstant: 30)
         ])
         root.layoutSubtreeIfNeeded()
@@ -379,12 +394,39 @@ final class GraphiteDialogPanel: NSPanel {
         DesignStyler.apply(root)
     }
     required init?(coder: NSCoder) { fatalError("not supported") }
+
+    func clearValidationError() {
+        guard !validationLabel.isHidden else { return }
+        validationLabel.stringValue = ""
+        validationLabel.isHidden = true
+        resizeToFitStack()
+    }
+
+    func showValidationError(_ message: String) {
+        validationLabel.stringValue = message
+        validationLabel.isHidden = false
+        resizeToFitStack()
+    }
+
+    private func resizeToFitStack() {
+        contentView?.layoutSubtreeIfNeeded()
+        let targetHeight = max(410, ceil(stackView.fittingSize.height) + 48)
+        if abs(contentLayoutRect.height - targetHeight) > 1 {
+            setContentSize(NSSize(width: 568, height: targetHeight))
+        }
+    }
+
     func runDialog() -> NSApplication.ModalResponse {
         defer { orderOut(nil) }
         return NSApp.runModal(for: self)
     }
     func cancelForReview() { cancelButton.performClick(nil) }
     @objc private func finish(_ sender: NSButton) {
+        if sender.tag == 1000, let error = onValidate?() {
+            showValidationError(error)
+            NSSound.beep()
+            return
+        }
         NSApp.stopModal(withCode: NSApplication.ModalResponse(rawValue: sender.tag))
     }
     override func cancelOperation(_ sender: Any?) {

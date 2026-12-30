@@ -1,9 +1,11 @@
 import AppKit
 
 /// Запоминает раскладку клавиатуры для каждого приложения и восстанавливает при переключении.
+/// Закреплённые раскладки (pinned) имеют приоритет над динамически запомненными.
 @MainActor
 final class PerAppLayoutManager {
     private var layoutByApp: [String: String] = [:]
+    private var pinnedByApp: [String: String] = [:]
     private var previousBundleID: String?
     private var observer: NSObjectProtocol?
 
@@ -12,8 +14,12 @@ final class PerAppLayoutManager {
     func start() {
         // #6: идемпотентность — повторный start() без stop() иначе перезапишет observer
         // новым токеном и потеряет старый (утечка + задвоение handleAppActivated).
-        guard observer == nil else { rslog("PerAppLayout: already started"); return }
-        layoutByApp = SettingsManager.shared.rememberedLayoutsByApp
+        guard observer == nil else {
+            reloadState()
+            rslog("PerAppLayout: already started")
+            return
+        }
+        reloadState()
         previousBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -28,12 +34,18 @@ final class PerAppLayoutManager {
         rslog("PerAppLayout: started")
     }
 
+    func reloadState() {
+        layoutByApp = SettingsManager.shared.rememberedLayoutsByApp
+        pinnedByApp = SettingsManager.shared.pinnedLayoutsByApp
+    }
+
     func stop() {
         if let observer {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         observer = nil
         layoutByApp.removeAll()
+        pinnedByApp.removeAll()
         previousBundleID = nil
         rslog("PerAppLayout: stopped")
     }
@@ -43,8 +55,11 @@ final class PerAppLayoutManager {
 
         let currentLayout = LayoutSwitcher.currentLayoutID()
 
-        // Сохраняем раскладку для предыдущего приложения
-        if let prevID = previousBundleID, !currentLayout.isEmpty,
+        // Сохраняем раскладку для предыдущего приложения (только если включена динамическая память
+        // и для приложения не закреплена фиксированная раскладка).
+        if SettingsManager.shared.perAppLayout,
+           let prevID = previousBundleID, !currentLayout.isEmpty,
+           pinnedByApp[prevID] == nil,
            !AutoSwitchPolicy.areAllActionsDisabled(prevID) {
             if layoutByApp[prevID] != currentLayout {
                 layoutByApp[prevID] = currentLayout
@@ -66,8 +81,10 @@ final class PerAppLayoutManager {
             return
         }
 
-        // Восстанавливаем раскладку для нового приложения
-        if let savedLayout = layoutByApp[newBundleID], savedLayout != currentLayout {
+        // Восстанавливаем раскладку для нового приложения: закреплённая раскладка всегда главнее.
+        let targetLayout = pinnedByApp[newBundleID]
+            ?? (SettingsManager.shared.perAppLayout ? layoutByApp[newBundleID] : nil)
+        if let savedLayout = targetLayout, savedLayout != currentLayout {
             rslog("PerAppLayout: \(newBundleID) → restore \(savedLayout)")
             LayoutSwitcher.switchTo(layoutID: savedLayout)
             onLayoutRestored?()

@@ -300,7 +300,46 @@ import MultiSwitcherCore
             check(!window.isVisible, "second Escape failed to close the window")
             MultiDeletionConfirmation.reset(defaults)
             check(MultiDeletionConfirmation.isEnabled(defaults), "reset did not restore confirmation")
-            print("InteractionChecks PASS: selection, bulk deletion, focus, disclosure opening/closing/reversal/resize, save failure, 100 refreshes and theme actions")
+            // Regression A2: clearing remembered per-app layouts must preserve pinned layouts.
+            SettingsManager.shared.rememberLayout("com.apple.keylayout.US", for: "com.example.remembered")
+            SettingsManager.shared.pinLayout("com.apple.keylayout.Russian", for: "com.example.pinned")
+            SettingsManager.shared.clearRememberedLayouts()
+            check(SettingsManager.shared.rememberedLayoutsByApp.isEmpty, "clearRememberedLayouts did not clear remembered layouts")
+            check(SettingsManager.shared.pinnedLayoutsByApp["com.example.pinned"] == "com.apple.keylayout.Russian", "clearRememberedLayouts wiped pinned layouts")
+            // Regression A6: undoing a specific learned word must not remove a newer learned exclusion.
+            try! store.update { profile in
+                profile.learning = [
+                    LearningEntry(word: "alpha", cancellationCount: 3, isExcluded: true, origin: .local, updatedAt: Date(timeIntervalSince1970: 100)),
+                    LearningEntry(word: "beta", cancellationCount: 3, isExcluded: true, origin: .local, updatedAt: Date(timeIntervalSince1970: 200)),
+                ]
+                profile.rules = [
+                    ProfileRule(pattern: "alpha", match: .exact, action: .neverConvert, enabled: true, caseSensitive: false, origin: .learned, semanticStatus: .verified),
+                    ProfileRule(pattern: "beta", match: .exact, action: .neverConvert, enabled: true, caseSensitive: false, origin: .learned, semanticStatus: .verified),
+                ]
+            }
+            check(SettingsManager.shared.hasLearnedExclusion(for: "alpha"), "hasLearnedExclusion missed alpha")
+            check(SettingsManager.shared.undoLearnedExclusion("alpha"), "undoLearnedExclusion failed for alpha")
+            check(!SettingsManager.shared.hasLearnedExclusion(for: "alpha"), "alpha exclusion remained after undo")
+            check(SettingsManager.shared.hasLearnedExclusion(for: "beta"), "undoing alpha removed newer beta exclusion")
+            // Regression B3: Keychain Access and Passwords must stay protected and non-removable.
+            check(AutoSwitchPolicy.protectedApps.contains("com.apple.keychainaccess"), "Keychain Access missing from protectedApps")
+            check(AutoSwitchPolicy.protectedApps.contains("com.apple.Passwords"), "Passwords missing from protectedApps")
+            SettingsManager.shared.deniedApps = []
+            check(SettingsManager.shared.deniedApps.contains("com.apple.keychainaccess"), "Keychain Access was removed from deniedApps")
+            check(SettingsManager.shared.deniedApps.contains("com.apple.Passwords"), "Passwords was removed from deniedApps")
+            // Regression B5: open Help window updates language live on reloadLocalization().
+            let originalLanguage = SettingsManager.shared.interfaceLanguage
+            SettingsManager.shared.interfaceLanguage = "ru"
+            let help = HelpWindowController(openSettings: {})
+            help.present()
+            check(help.window?.title == L10n.helpWindowTitle, "Help title mismatch in RU")
+            let ruHelpTitle = help.window?.title ?? ""
+            SettingsManager.shared.interfaceLanguage = "en"
+            help.reloadLocalization()
+            check(help.window?.title == L10n.helpWindowTitle && help.window?.title != ruHelpTitle, "open Help window did not update localization live")
+            help.window?.close()
+            SettingsManager.shared.interfaceLanguage = originalLanguage
+            print("InteractionChecks PASS: selection, bulk deletion, focus, disclosure opening/closing/reversal/resize, save failure, 100 refreshes, theme actions and QA regressions")
             app.terminate(nil)
         }
         app.run()

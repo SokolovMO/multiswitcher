@@ -140,27 +140,42 @@ private final class SettingsHelpDisclosure: NSStackView {
 @MainActor
 private final class SettingsWindow: MultiBoundedWindow {
     var onQuitShortcut: (() -> Void)?
+    var onSelectTabShortcut: ((Int) -> Void)?
+    var onToggleSidebarShortcut: (() -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let extraModifiers = modifiers.intersection([.shift, .option, .control])
-        if event.type == .keyDown, modifiers.contains(.command), extraModifiers.isEmpty {
-            switch event.keyCode {
-            case 3: // F — focus the visible search field.
-                func find(_ view: NSView) -> NSSearchField? {
-                    guard !view.isHiddenOrHasHiddenAncestor else { return nil }
-                    if let field = view as? NSSearchField { return field }
-                    return view.subviews.lazy.compactMap { find($0) }.first
+        if event.type == .keyDown, modifiers.contains(.command) {
+            if extraModifiers == .option, event.keyCode == 1 { // ⌘⌥S — toggle sidebar
+                onToggleSidebarShortcut?()
+                return true
+            }
+            if extraModifiers.isEmpty {
+                switch event.keyCode {
+                case 3: // F — focus the visible search field.
+                    func find(_ view: NSView) -> NSSearchField? {
+                        guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+                        if let field = view as? NSSearchField { return field }
+                        return view.subviews.lazy.compactMap { find($0) }.first
+                    }
+                    if let root = contentView, let search = find(root) { makeFirstResponder(search); return true }
+                case 13: // W — close Settings, leave the menu-bar app running.
+                    close()
+                    return true
+                case 12: // Q — quit the app through its normal cleanup path.
+                    onQuitShortcut?()
+                    return true
+                case 18: onSelectTabShortcut?(0); return true // ⌘1
+                case 19: onSelectTabShortcut?(1); return true // ⌘2
+                case 20: onSelectTabShortcut?(2); return true // ⌘3
+                case 21: onSelectTabShortcut?(3); return true // ⌘4
+                case 23: onSelectTabShortcut?(4); return true // ⌘5
+                case 22: onSelectTabShortcut?(5); return true // ⌘6
+                case 26: onSelectTabShortcut?(6); return true // ⌘7
+                default:
+                    break
                 }
-                if let root = contentView, let search = find(root) { makeFirstResponder(search); return true }
-            case 13: // W — close Settings, leave the menu-bar app running.
-                close()
-                return true
-            case 12: // Q — quit the app through its normal cleanup path.
-                onQuitShortcut?()
-                return true
-            default:
-                break
             }
         }
         return super.performKeyEquivalent(with: event)
@@ -373,6 +388,16 @@ private final class SettingsBrandMarkView: NSView {
 /// Нативное окно настроек с полноценной боковой навигацией.
 @MainActor
 final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTabViewDelegate, NSWindowDelegate {
+    private enum Tab: Int, CaseIterable {
+        case general = 0
+        case autocorrection = 1
+        case rules = 2
+        case learning = 3
+        case advanced = 4
+        case appearance = 5
+        case about = 6
+    }
+
     private struct PreviewLayoutChoice {
         let id: String
         let name: String
@@ -396,6 +421,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private var ecosystemHost: MultiSidebarHost?
     private var selectedPageIndex = 0
     private var buildingPageTitle = ""
+    private var buildingPageSubtitle = ""
+    private var buildingPageSymbol = ""
     private var minimumDocumentHeight: CGFloat = 0
     private var baselineDocumentHeight: CGFloat = 0
     private var adaptiveLayoutUpdateGeneration = 0
@@ -413,12 +440,22 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private var caretFlagCheckbox: NSButton?
     private var autoConvertCheckbox: NSButton?      // #4: синк тумблера меню → окно настроек
     private var remoteDesktopCheckbox: NSButton?    // #5: то же (опционален — за фичефлагом)
+    private var keySoundCheckbox: NSButton?
+    private var learningEnabledCheckbox: NSButton?
+    private weak var triggerRightOnlyCheckbox: NSButton?
+    private weak var switchRightOnlyCheckbox: NSButton?
+    private weak var switchDoubleTapCheckbox: NSButton?
+    private weak var caseRightOnlyCheckbox: NSButton?
+    private weak var caseDoubleTapCheckbox: NSButton?
+    private weak var perAppSummaryLabel: NSTextField?
+    private weak var perAppResetButton: NSButton?
     private weak var conversionModeHint: NSTextField?
     private weak var permissionStatusLabel: NSTextField?
     private weak var permissionStatusSymbol: NSImageView?
     private weak var exampleContextField: NSTextField?
     private weak var exampleWordField: NSTextField?
     private weak var exampleLayoutPopup: NSPopUpButton?
+    private weak var exampleCheckButton: NSButton?
     private weak var exampleCorrectedLabel: NSTextField?
     private weak var exampleNextLayoutLabel: NSTextField?
     private weak var exampleReasonLabel: NSTextField?
@@ -446,11 +483,14 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     var onAutoSwitchChanged: ((Bool) -> Void)?
     var onQuitRequested: (() -> Void)?
     var onPerAppLayoutChanged: ((Bool) -> Void)?
+    var onPerAppLayoutsReset: (() -> Void)?
     var onLanguageChanged: (() -> Void)?
     var onTriggerChanged: (() -> Void)?
     var onAutoConvertChanged: ((Bool) -> Void)?
     var onRemoteDesktopChanged: ((Bool) -> Void)?
     var onCaretFlagChanged: ((Bool) -> Void)?
+    var onKeySoundChanged: ((Bool) -> Void)?
+    var onLearningEnabledChanged: ((Bool) -> Void)?
     var onHideIconChanged: ((Bool) -> Void)?
     var onWindowVisibilityChanged: ((Bool) -> Void)?
     var onPermissionsReviewRequested: (() -> Void)?
@@ -473,6 +513,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             exceptionEditors.forEach { $0.reloadFromStore() }
             learningListEditor?.reloadFromStore()
             ruleEditor?.reloadFromStore()
+            refreshPerAppSummary()
+            refreshExamplePreviewLayouts()
             NSApp.setActivationPolicy(.regular)
             updateWindowTitle()
             installWindowShortcutMonitor(for: window)
@@ -494,6 +536,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             defer: false
         )
         win.onQuitShortcut = { [weak self] in self?.onQuitRequested?() }
+        win.onSelectTabShortcut = { [weak self] index in self?.transitionToPage(index, animated: false) }
+        win.onToggleSidebarShortcut = { [weak self] in self?.toggleExpandedPage() }
         win.title = navigationItems[0].title
         win.appearance = nil
         win.titlebarAppearsTransparent = true
@@ -513,10 +557,10 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         tabView.delegate = self
 
         tabView.addTabViewItem(createGeneralTab())
-        tabView.addTabViewItem(createAdvancedTab())     // «Расширенные» — сразу после «Основных»
         tabView.addTabViewItem(createExceptionsTab())
         tabView.addTabViewItem(createRulesTab())
         tabView.addTabViewItem(createLearningTab())
+        tabView.addTabViewItem(createAdvancedTab())
         tabView.addTabViewItem(createAppearanceTab())
         tabView.addTabViewItem(createAboutTab())
         applyCompactMode(SettingsManager.shared.compactSettings)
@@ -797,7 +841,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     }
 
     func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
-        let useful = [3, 4].contains(selectedPageIndex) ? MultiInterfaceMetrics.switcherMaximum : MultiInterfaceMetrics.switcherDefault
+        let useful = [Tab.rules.rawValue, Tab.learning.rawValue].contains(selectedPageIndex) ? MultiInterfaceMetrics.switcherMaximum : MultiInterfaceMetrics.switcherDefault
         return MultiWindowPolicy.zoomFrame(window, ideal: useful)
     }
 
@@ -822,11 +866,11 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private var navigationItems: [NavigationItem] {
         [
             NavigationItem(title: L10n.settingsTabGeneral, symbol: "slider.horizontal.3"),
-            NavigationItem(title: L10n.settingsTabAdvanced, symbol: "gearshape.2"),
             NavigationItem(title: L10n.settingsTabExceptions, symbol: "arrow.left.arrow.right"),
             NavigationItem(title: L10n.settingsTabRules, symbol: "list.bullet.rectangle"),
             NavigationItem(title: L10n.settingsTabLearning, symbol: "brain.head.profile"),
-            NavigationItem(title: L10n.languageCode == "ru" ? "оформление" : "appearance", symbol: "circle.lefthalf.filled"),
+            NavigationItem(title: L10n.settingsTabAdvanced, symbol: "gearshape.2"),
+            NavigationItem(title: L10n.settingsTabAppearance, symbol: "circle.lefthalf.filled"),
             NavigationItem(title: L10n.settingsTabAbout, symbol: "info.circle"),
         ]
     }
@@ -834,7 +878,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private func updateWindowTitle() {
         guard navigationItems.indices.contains(selectedPageIndex) else { return }
         window?.title = navigationItems[selectedPageIndex].title
-        window?.titleVisibility = selectedPageIndex == 3 ? .visible : .hidden
+        window?.titleVisibility = .hidden
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { navigationItems.count }
@@ -944,7 +988,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             paneScrollView?.alphaValue = 1
             settingsTabView?.selectTabViewItem(at: index)
             updatePagePresentation(animated: false)
-            if index == 4, willChange { learningListEditor?.focusList() }
+            if index == Tab.learning.rawValue, willChange { learningListEditor?.focusList() }
             if willChange { scrollPaneToTopAfterLayout() }
             return
         }
@@ -961,7 +1005,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
                       self.pageTransitionGeneration == generation else { return }
                 settingsTabView.selectTabViewItem(at: index)
                 self.updatePagePresentation(animated: true)
-                if index == 4 { self.learningListEditor?.focusList() }
+                if index == Tab.learning.rawValue { self.learningListEditor?.focusList() }
                 self.scrollPaneToTopAfterLayout()
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = SettingsMotionMetrics.pageFadeIn
@@ -1005,7 +1049,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
                 case 3:
                     expected = 2; self.window?.close(); self.showWindow(); self.transitionToPage(2, animated: false)
                 case 4:
-                    expected = 3; self.learningListEditor?.onShowRule?("audit")
+                    expected = Tab.rules.rawValue; self.learningListEditor?.onShowRule?("audit")
                 default: expected = 2; self.transitionToPage(2, animated: false)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -1038,6 +1082,21 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     }
     func updateRemoteDesktopState(_ enabled: Bool) {
         remoteDesktopCheckbox?.state = enabled ? .on : .off
+    }
+    func updateKeySoundState(_ enabled: Bool) {
+        keySoundCheckbox?.state = enabled ? .on : .off
+    }
+    func updateLearningState(_ enabled: Bool) {
+        learningEnabledCheckbox?.state = enabled ? .on : .off
+    }
+    func reloadExceptionLists() {
+        exceptionEditors.forEach { $0.reloadFromStore() }
+    }
+    func refreshPerAppSummary() {
+        let remembered = SettingsManager.shared.rememberedLayoutsByApp.count
+        let pinned = SettingsManager.shared.pinnedLayoutsByApp.count
+        perAppSummaryLabel?.stringValue = L10n.settingsPerAppSummary(remembered, pinned: pinned)
+        perAppResetButton?.isEnabled = remembered > 0
     }
 
     // MARK: - General Tab
@@ -1254,10 +1313,40 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private func settingsCardPage(_ cards: [NSView]) -> NSView {
         let pageWidth: CGFloat = 540
         let page = NSView(frame: NSRect(x: 0, y: 0, width: pageWidth, height: 800))
-        let heading = NSTextField(labelWithString: buildingPageTitle)
-        heading.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
-        heading.textColor = DesignPalette.ink
-        let stack = settingsVerticalStack(buildingPageTitle.isEmpty ? cards : [heading] + cards,
+        var headerViews: [NSView] = []
+        if !buildingPageTitle.isEmpty {
+            let title = NSTextField(labelWithString: buildingPageTitle)
+            title.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
+            title.textColor = DesignPalette.ink
+            var topRowViews: [NSView] = [title, NSView()]
+            if !buildingPageSymbol.isEmpty,
+               let image = NSImage(systemSymbolName: buildingPageSymbol, accessibilityDescription: nil) {
+                let symbolView = NSImageView(image: image)
+                symbolView.contentTintColor = DesignPalette.secondary
+                symbolView.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    symbolView.widthAnchor.constraint(equalToConstant: 18),
+                    symbolView.heightAnchor.constraint(equalToConstant: 18),
+                ])
+                topRowViews.append(symbolView)
+            }
+            let headingRow = NSStackView(views: topRowViews)
+            headingRow.orientation = .horizontal
+            headingRow.alignment = .centerY
+            if !buildingPageSubtitle.isEmpty {
+                let subtitle = NSTextField(wrappingLabelWithString: buildingPageSubtitle)
+                subtitle.font = NSFont.systemFont(ofSize: 12)
+                subtitle.textColor = DesignPalette.secondary
+                subtitle.maximumNumberOfLines = 0
+                headerViews.append(settingsVerticalStack([headingRow, subtitle], spacing: 6))
+            } else {
+                headerViews.append(headingRow)
+            }
+        }
+        buildingPageTitle = ""
+        buildingPageSubtitle = ""
+        buildingPageSymbol = ""
+        let stack = settingsVerticalStack(headerViews + cards,
                                           spacing: SettingsCardMetrics.gutter)
         // A settings pane can become shorter during window resize or localization.
         // Keep each card at its measured content height instead of letting NSStackView
@@ -1288,19 +1377,10 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private func createAppearanceTab() -> NSTabViewItem {
         let item = NSTabViewItem()
         let ru = L10n.languageCode == "ru"
-        item.label = ru ? "оформление" : "appearance"
-        buildingPageTitle = ""
-        let title = NSTextField(labelWithString: item.label)
-        title.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
-        let symbol = NSImageView(image: NSImage(systemSymbolName: "circle.lefthalf.filled", accessibilityDescription: nil)!)
-        symbol.contentTintColor = DesignPalette.secondary
-        symbol.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([symbol.widthAnchor.constraint(equalToConstant: 18), symbol.heightAnchor.constraint(equalToConstant: 18)])
-        let heading = NSStackView(views: [title, NSView(), symbol])
-        heading.orientation = .horizontal; heading.alignment = .centerY
-        let hint = NSTextField(wrappingLabelWithString: ru
-            ? "свет, графит и ничего лишнего" : "light, graphite and nothing extra")
-        hint.font = NSFont.systemFont(ofSize: 12); hint.textColor = DesignPalette.secondary
+        item.label = L10n.settingsTabAppearance
+        buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleAppearance
+        buildingPageSymbol = "circle.lefthalf.filled"
         let titles = ru ? ["как в macos", "светлое", "тёмное"] : ["system", "light", "dark"]
         themeChoices = zip(InterfaceTheme.allCases, titles).map { theme, title in
             let choice = SettingsThemeChoice(theme: theme, title: title, target: self, action: #selector(themeChoiceChanged(_:)))
@@ -1334,7 +1414,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             : "restart the app to apply the new language to update dialogs.")
         languageNote.font = .systemFont(ofSize: 11)
         languageNote.textColor = DesignPalette.secondary
-        item.view = settingsCardPage([settingsVerticalStack([heading, hint], spacing: 8),
+        item.view = settingsCardPage([
             settingsCard(containing: settingsVerticalStack([themes, divider, language], spacing: MultiInterfaceMetrics.cardPadding)),
             languageNote, note])
         return item
@@ -1376,6 +1456,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let item = NSTabViewItem()
         item.label = L10n.settingsTabGeneral
         buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleGeneral
+        buildingPageSymbol = "slider.horizontal.3"
 
         let autoSwitch = GraphiteToggleButton(checkboxWithTitle: L10n.settingsAutoSwitch,
                                   target: self, action: #selector(autoSwitchChanged))
@@ -1419,6 +1501,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let rightOnlyCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerRightOnly,
                                          target: self, action: #selector(triggerRightOnlyChanged))
         rightOnlyCheckbox.state = SettingsManager.shared.triggerRightOnly ? .on : .off
+        triggerRightOnlyCheckbox = rightOnlyCheckbox
         let doubleTapCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerDoubleTap,
                                          target: self, action: #selector(triggerDoubleTapChanged))
         doubleTapCheckbox.state = SettingsManager.shared.triggerDoubleTap ? .on : .off
@@ -1430,7 +1513,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         hotkeyLabel.cell?.lineBreakMode = .byWordWrapping
 
         let triggerControls = settingsVerticalStack([
-            permissionRow,
             settingsFormRow(L10n.settingsTrigger, control: triggerPopup),
             rightOnlyCheckbox,
             doubleTapCheckbox,
@@ -1443,32 +1525,36 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         switchPopup.action = #selector(switchHotkeyChanged)
         switchHotkeyPopup = switchPopup
 
-        let switchRightOnlyCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerRightOnly,
+        let switchRightOnly = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerRightOnly,
                                                target: self, action: #selector(switchRightOnlyChanged))
-        switchRightOnlyCheckbox.state = SettingsManager.shared.switchRightOnly ? .on : .off
-        let switchDoubleTapCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerDoubleTap,
+        switchRightOnly.state = SettingsManager.shared.switchRightOnly ? .on : .off
+        switchRightOnlyCheckbox = switchRightOnly
+        let switchDoubleTap = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerDoubleTap,
                                                target: self, action: #selector(switchDoubleTapChanged))
-        switchDoubleTapCheckbox.state = SettingsManager.shared.switchDoubleTap ? .on : .off
+        switchDoubleTap.state = SettingsManager.shared.switchDoubleTap ? .on : .off
+        switchDoubleTapCheckbox = switchDoubleTap
 
         let casePopup = GraphitePopUpButton(frame: .zero)
         populateCaseHotkeyPopup(casePopup)
         casePopup.target = self
         casePopup.action = #selector(caseHotkeyChanged)
         caseHotkeyPopup = casePopup
-        let caseRightOnlyCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerRightOnly,
+        let caseRightOnly = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerRightOnly,
                                              target: self, action: #selector(caseRightOnlyChanged))
-        caseRightOnlyCheckbox.state = SettingsManager.shared.caseRightOnly ? .on : .off
-        let caseDoubleTapCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerDoubleTap,
+        caseRightOnly.state = SettingsManager.shared.caseRightOnly ? .on : .off
+        caseRightOnlyCheckbox = caseRightOnly
+        let caseDoubleTap = GraphiteToggleButton(checkboxWithTitle: L10n.settingsTriggerDoubleTap,
                                              target: self, action: #selector(caseDoubleTapChanged))
-        caseDoubleTapCheckbox.state = SettingsManager.shared.caseDoubleTap ? .on : .off
+        caseDoubleTap.state = SettingsManager.shared.caseDoubleTap ? .on : .off
+        caseDoubleTapCheckbox = caseDoubleTap
 
         let hotkeyControls = settingsVerticalStack([
             settingsFormRow(L10n.settingsSwitchHotkey, control: switchPopup),
-            switchRightOnlyCheckbox,
-            switchDoubleTapCheckbox,
+            switchRightOnly,
+            switchDoubleTap,
             settingsFormRow(L10n.settingsCaseHotkey, control: casePopup),
-            caseRightOnlyCheckbox,
-            caseDoubleTapCheckbox,
+            caseRightOnly,
+            caseDoubleTap,
         ], spacing: 8)
 
         let loginCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsLaunchAtLogin,
@@ -1478,6 +1564,20 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let perAppCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.settingsPerAppLayout,
                                       target: self, action: #selector(perAppLayoutChanged))
         perAppCheckbox.state = SettingsManager.shared.perAppLayout ? .on : .off
+
+        let perAppSummary = NSTextField(labelWithString: "")
+        perAppSummary.font = SystemTypography.font(.footnote)
+        perAppSummary.textColor = DesignPalette.secondary
+        perAppSummaryLabel = perAppSummary
+        let resetPerApp = GraphiteButton(title: L10n.settingsPerAppReset,
+                                         target: self, action: #selector(resetPerAppLayouts))
+        resetPerApp.setContentHuggingPriority(.required, for: .horizontal)
+        perAppResetButton = resetPerApp
+        let perAppRow = NSStackView(views: [perAppSummary, NSView(), resetPerApp])
+        perAppRow.orientation = .horizontal
+        perAppRow.alignment = .centerY
+        perAppRow.distribution = .fill
+        perAppRow.spacing = 8
 
         let popup1 = GraphitePopUpButton(frame: .zero)
         populateLayoutPopup(popup1, selectedID: SettingsManager.shared.layout1ID)
@@ -1494,19 +1594,48 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let startupControls = settingsVerticalStack([autoSwitch, loginCheckbox], spacing: 10)
         let preferences = settingsVerticalStack([
             perAppCheckbox,
+            perAppRow,
             settingsFormRow(L10n.settingsLayout1, control: popup1),
             settingsFormRow(L10n.settingsLayout2, control: popup2),
         ], spacing: 10)
 
         item.view = settingsCardPage([
             settingsCard(containing: startupControls),
+            settingsCard(containing: settingsVerticalStack([permissionRow], spacing: 8)),
             settingsCard(containing: triggerControls),
             settingsCard(containing: hotkeyControls),
             settingsCard(containing: preferences),
             deletionConfirmationCard(),
         ])
         refreshPermissionStatus()
+        refreshPerAppSummary()
+        syncHotkeyDependentControls()
         return item
+    }
+
+    private func syncHotkeyDependentControls() {
+        let settings = SettingsManager.shared
+        let triggerCombo = settings.triggerKey.contains("+")
+        triggerRightOnlyCheckbox?.isEnabled = !triggerCombo
+        triggerRightOnlyCheckbox?.toolTip = triggerCombo ? L10n.settingsTriggerComboSideHint : nil
+
+        let switchActive = !settings.switchHotkey.isEmpty
+        let switchCombo = settings.switchHotkey.contains("+")
+        switchDoubleTapCheckbox?.isEnabled = switchActive
+        switchRightOnlyCheckbox?.isEnabled = switchActive && !switchCombo
+        switchRightOnlyCheckbox?.toolTip = (switchActive && switchCombo) ? L10n.settingsTriggerComboSideHint : nil
+
+        let caseActive = !settings.caseHotkey.isEmpty
+        let caseCombo = settings.caseHotkey.contains("+")
+        caseDoubleTapCheckbox?.isEnabled = caseActive
+        caseRightOnlyCheckbox?.isEnabled = caseActive && !caseCombo
+        caseRightOnlyCheckbox?.toolTip = (caseActive && caseCombo) ? L10n.settingsTriggerComboSideHint : nil
+    }
+
+    @objc private func resetPerAppLayouts() {
+        SettingsManager.shared.clearRememberedLayouts()
+        refreshPerAppSummary()
+        onPerAppLayoutsReset?()
     }
 
     private func refreshPermissionStatus() {
@@ -1563,6 +1692,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let item = NSTabViewItem()
         item.label = L10n.settingsTabExceptions
         buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleAutocorrection
+        buildingPageSymbol = "arrow.left.arrow.right"
 
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 600))
         var y: CGFloat = 586          // y — верх следующего элемента, идём сверху вниз
@@ -1581,6 +1712,20 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         view.addSubview(acHint)
         y -= 38
 
+        let languageSwitchTitle = NSTextField(labelWithString: L10n.settingsLanguageSwitchThreshold)
+        languageSwitchTitle.font = SystemTypography.font(.body, weight: .semibold)
+        let languageSwitchPopup = GraphitePopUpButton(frame: .zero, pullsDown: false)
+        languageSwitchPopup.addItems(withTitles: [L10n.settingsLanguageSwitchAfterTwo,
+                                                  L10n.settingsLanguageSwitchAfterOne])
+        languageSwitchPopup.selectItem(at: SettingsManager.shared.languageSwitchWordThreshold == 1 ? 1 : 0)
+        languageSwitchPopup.target = self
+        languageSwitchPopup.action = #selector(languageSwitchThresholdChanged(_:))
+        languageSwitchPopup.setAccessibilityLabel(L10n.settingsLanguageSwitchThreshold)
+        let languageSwitchHint = NSTextField(wrappingLabelWithString: L10n.settingsLanguageSwitchThresholdHint)
+        languageSwitchHint.font = SystemTypography.font(.footnote)
+        languageSwitchHint.textColor = DesignPalette.secondary
+        languageSwitchHint.maximumNumberOfLines = 0
+
         // Флаг у курсора (issue #10)
         let caretFlag = GraphiteToggleButton(checkboxWithTitle: L10n.settingsCaretFlag, target: self, action: #selector(caretFlagChanged))
         caretFlag.frame = NSRect(x: 20, y: y - 22, width: 420, height: 22)
@@ -1594,7 +1739,11 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         view.addSubview(cfHint)
         y -= 52
 
-        var preferenceControls: [NSView] = [autoConvert, acHint, caretFlag, cfHint]
+        var preferenceControls: [NSView] = [
+            autoConvert, acHint,
+            languageSwitchTitle, languageSwitchPopup, languageSwitchHint,
+            caretFlag, cfHint,
+        ]
 
         // Leave room for both neighboring card insets before the application lists.
         y -= 36
@@ -1673,6 +1822,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         item.label = L10n.settingsTabRules
 
         buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleRules
+        buildingPageSymbol = "list.bullet.rectangle"
         let editor = UserRuleEditor()
         editor.onRulesChanged = { [weak self] in
             self?.exceptionEditors.forEach { $0.reloadFromStore() }
@@ -1697,6 +1848,16 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         item.label = L10n.settingsTabLearning
 
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 520))
+        let learningSwitch = GraphiteToggleButton(checkboxWithTitle: L10n.settingsLearningEnabled,
+                                                  target: self, action: #selector(learningEnabledChanged(_:)))
+        learningSwitch.state = SettingsManager.shared.learningEnabled ? .on : .off
+        learningEnabledCheckbox = learningSwitch
+
+        let learningSwitchHint = NSTextField(wrappingLabelWithString: L10n.settingsLearningEnabledHint)
+        learningSwitchHint.font = SystemTypography.font(.footnote)
+        learningSwitchHint.textColor = DesignPalette.secondary
+        learningSwitchHint.maximumNumberOfLines = 0
+
         let hint = NSTextField(wrappingLabelWithString: L10n.uiLearningHint)
         // Leave room for both the card's 12 pt inner padding and its 16 pt page
         // gutter. The old hint extended six points past the page and clipped the
@@ -1708,7 +1869,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
         let editor = LearningListEditor()
         editor.onShowRule = { [weak self] word in
-            self?.transitionToPage(3, animated: false)
+            self?.transitionToPage(Tab.rules.rawValue, animated: false)
             self?.ruleEditor?.showLearnedRule(word: word)
         }
         let container = editor.makeContainer(frame: NSRect(x: 20, y: 28, width: 420, height: 418))
@@ -1717,6 +1878,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         learningListEditor = editor
 
         buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleLearning
+        buildingPageSymbol = "brain.head.profile"
         let learningHeight = container.heightAnchor.constraint(equalToConstant: editor.preferredHeight)
         learningHeight.isActive = true
         editor.onPreferredHeightChange = { [weak self] newHeight in
@@ -1724,8 +1887,12 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             learningHeight.constant = newHeight
             self?.scheduleAdaptiveDocumentLayoutUpdate()
         }
+        let divider = NSBox(); divider.boxType = .separator
         item.view = settingsCardPage([
-            settingsCard(containing: adaptiveControlsStack([hint, settingsHelp(NSTextField(wrappingLabelWithString: L10n.learningListHint)), container]))
+            settingsCard(containing: adaptiveControlsStack([
+                learningSwitch, learningSwitchHint, divider,
+                hint, settingsHelp(NSTextField(wrappingLabelWithString: L10n.learningListHint)), container,
+            ]))
         ])
         return item
     }
@@ -1834,14 +2001,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         identityRow.translatesAutoresizingMaskIntoConstraints = false
         identityLabels.widthAnchor.constraint(equalTo: identityRow.widthAnchor, constant: -52).isActive = true
         let ru = L10n.languageCode == "ru"
-        let pageTitle = NSTextField(labelWithString: item.label)
-        pageTitle.font = .systemFont(ofSize: 20, weight: .semibold)
-        let infoIcon = NSImageView(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)!)
-        infoIcon.contentTintColor = DesignPalette.secondary
-        let heading = NSStackView(views: [pageTitle, NSView(), infoIcon])
-        heading.orientation = .horizontal; heading.alignment = .centerY
-        let subtitle = NSTextField(wrappingLabelWithString: ru ? "помощник для раскладки и исправления текста" : "a helper for keyboard layouts and text correction")
-        subtitle.font = .systemFont(ofSize: 12); subtitle.textColor = DesignPalette.secondary
         let technical = adaptiveControlsStack(aboutControls.filter { candidate in
             !identity.contains(where: { $0 === candidate }) && !updateControls.contains(where: { $0 === candidate })
                 && candidate !== profileRecoveryNoteLabel && candidate !== restoreProfileButton
@@ -1851,8 +2010,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let footer = NSTextField(wrappingLabelWithString: ru ? "текст и словари обрабатываются на этом mac." : "text and dictionaries are processed on this Mac.")
         footer.font = .systemFont(ofSize: 11); footer.textColor = DesignPalette.secondary
         let aboutSections: [NSView] = [identityRow, divider, disclosure]
-        var cards: [NSView] = [settingsVerticalStack([heading, subtitle], spacing: 8),
-            settingsCard(containing: settingsVerticalStack(aboutSections, spacing: MultiInterfaceMetrics.cardPadding))]
+        var cards: [NSView] = [
+            settingsCard(containing: settingsVerticalStack(aboutSections, spacing: MultiInterfaceMetrics.cardPadding))
+        ]
         if let check = updateControls.first, let action = updateControls.last {
             let updatesTitle = NSTextField(labelWithString: ru ? "обновления" : "updates")
             updatesTitle.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -1874,7 +2034,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         if ProfileStore.shared.isInRecoveryMode, let note = profileRecoveryNoteLabel, let restore = restoreProfileButton {
             cards.append(settingsCard(containing: settingsVerticalStack([note, restore], spacing: 10)))
         }
-        buildingPageTitle = ""
+        buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleAbout
+        buildingPageSymbol = "info.circle"
         item.view = settingsCardPage(cards)
         return item
     }
@@ -1885,6 +2047,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let item = NSTabViewItem()
         item.label = L10n.settingsTabAdvanced
         buildingPageTitle = item.label
+        buildingPageSubtitle = L10n.settingsSubtitleAdvanced
+        buildingPageSymbol = "gearshape.2"
 
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 595))
         var y: CGFloat = 545
@@ -1926,33 +2090,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         conversionModeHint = modeHint
         view.addSubview(modeHint)
         conversionControls.append(modeHint)
-        y -= 48
-
-        let languageSwitchTitle = NSTextField(labelWithString: L10n.settingsLanguageSwitchThreshold)
-        languageSwitchTitle.font = SystemTypography.font(.body, weight: .semibold)
-        languageSwitchTitle.frame = NSRect(x: 20, y: y, width: 420, height: 22)
-        view.addSubview(languageSwitchTitle)
-        conversionControls.append(languageSwitchTitle)
-        y -= 30
-
-        let languageSwitchPopup = GraphitePopUpButton(frame: NSRect(x: 20, y: y, width: 420, height: 28), pullsDown: false)
-        languageSwitchPopup.addItems(withTitles: [L10n.settingsLanguageSwitchAfterTwo,
-                                                  L10n.settingsLanguageSwitchAfterOne])
-        languageSwitchPopup.selectItem(at: SettingsManager.shared.languageSwitchWordThreshold == 1 ? 1 : 0)
-        languageSwitchPopup.target = self
-        languageSwitchPopup.action = #selector(languageSwitchThresholdChanged(_:))
-        languageSwitchPopup.setAccessibilityLabel(L10n.settingsLanguageSwitchThreshold)
-        view.addSubview(languageSwitchPopup)
-        conversionControls.append(languageSwitchPopup)
-        y -= 30
-
-        let languageSwitchHint = NSTextField(wrappingLabelWithString: L10n.settingsLanguageSwitchThresholdHint)
-        languageSwitchHint.frame = NSRect(x: 20, y: y - 12, width: 420, height: 34)
-        languageSwitchHint.font = SystemTypography.font(.footnote)
-        languageSwitchHint.textColor = DesignPalette.secondary
-        languageSwitchHint.maximumNumberOfLines = 0
-        view.addSubview(languageSwitchHint)
-        conversionControls.append(languageSwitchHint)
         y -= 48
 
         // issue #24: триггер конвертирует всю строку (не только последнее слово). По умолч. ВЫКЛ.
@@ -2002,29 +2139,20 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
         let noticeStatus = NSTextField(wrappingLabelWithString: notificationStatusMessage ?? L10n.noticeSettingsHint)
         noticeStatus.font = SystemTypography.font(.footnote)
-        noticeStatus.textColor = .secondaryLabelColor
-        noticeStatus.frame = NSRect(x: 20, y: y - 18, width: 420, height: 34)
-        view.addSubview(noticeStatus)
+        noticeStatus.textColor = DesignPalette.secondary
+        noticeStatus.maximumNumberOfLines = 0
         notificationStatusLabel = noticeStatus
         notificationControls.append(noticeStatus)
-        y -= 44
 
-        let testNotice = NSButton(title: L10n.noticeTest, target: self, action: #selector(testNotification))
+        let testNotice = GraphiteButton(title: L10n.noticeTest, target: self, action: #selector(testNotification))
         testNotice.isEnabled = SettingsManager.shared.notificationsEnabled
         notificationTestControl = testNotice
         testNotice.bezelStyle = .rounded
-        testNotice.frame = NSRect(x: 20, y: y, width: 240, height: 28)
-        testNotice.sizeToFit()
-        view.addSubview(testNotice)
-        notificationControls.append(testNotice)
-        y -= 34
-
-        let notificationHint = NSTextField(wrappingLabelWithString: L10n.noticeSettingsHint)
-        notificationHint.font = SystemTypography.font(.footnote)
-        notificationHint.textColor = DesignPalette.secondary
-        notificationHint.frame = NSRect(x: 20, y: y - 18, width: 420, height: 34)
-        view.addSubview(notificationHint)
-        notificationControls.append(notificationHint)
+        testNotice.setContentHuggingPriority(.required, for: .horizontal)
+        let testNoticeRow = NSStackView(views: [testNotice, NSView()])
+        testNoticeRow.orientation = .horizontal
+        testNoticeRow.alignment = .centerY
+        notificationControls.append(testNoticeRow)
         y -= 52
 
         let dictionaryHeading = NSTextField(labelWithString: L10n.settingsDictionaryPacks)
@@ -2060,6 +2188,18 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         dictionaryControls.append(dictionaryHint)
         // Leave an 8 pt gutter between the dictionary and behavior cards.
         y -= 52
+
+        let keySoundToggle = GraphiteToggleButton(checkboxWithTitle: L10n.settingsKeySound,
+                                                  target: self, action: #selector(keySoundChanged(_:)))
+        keySoundToggle.state = SettingsManager.shared.keySound ? .on : .off
+        keySoundCheckbox = keySoundToggle
+        behaviorControls.append(keySoundToggle)
+
+        let keySoundHint = NSTextField(wrappingLabelWithString: L10n.settingsKeySoundHint)
+        keySoundHint.font = SystemTypography.font(.footnote)
+        keySoundHint.textColor = DesignPalette.secondary
+        keySoundHint.maximumNumberOfLines = 0
+        behaviorControls.append(keySoundHint)
 
         // Скрыть иконку из меню-бара (запрос пользователя). По умолчанию ВЫКЛ.
         // При включении — подтверждающий алерт с объяснением, как вернуть (reopen).
@@ -2182,6 +2322,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let checkButton = GraphiteButton(title: L10n.settingsExampleCheck,
                                    target: self, action: #selector(checkAutomaticExample(_:)))
         checkButton.bezelStyle = .rounded
+        exampleCheckButton = checkButton
 
         let corrected = NSTextField(wrappingLabelWithString: "")
         corrected.font = SystemTypography.font(.footnote, weight: .medium)
@@ -2372,11 +2513,48 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     @objc private func layout1Changed(_ sender: NSPopUpButton) {
         SettingsManager.shared.layout1ID = selectedLayoutID(from: sender)
         DynamicKeyMapping.clearCache()
+        refreshExamplePreviewLayouts()
     }
 
     @objc private func layout2Changed(_ sender: NSPopUpButton) {
         SettingsManager.shared.layout2ID = selectedLayoutID(from: sender)
         DynamicKeyMapping.clearCache()
+        refreshExamplePreviewLayouts()
+    }
+
+    private func refreshExamplePreviewLayouts() {
+        guard let layoutPopup = exampleLayoutPopup else { return }
+        let previousID = layoutPopup.selectedItem?.representedObject as? String
+        layoutPopup.removeAllItems()
+        let choices = configuredPreviewLayouts()
+        for choice in choices {
+            layoutPopup.addItem(withTitle: choice.name)
+            layoutPopup.lastItem?.representedObject = choice.id as NSString
+        }
+        let activeID = previousID ?? LayoutSwitcher.currentLayoutID()
+        if let index = choices.firstIndex(where: { $0.id == activeID }) {
+            layoutPopup.selectItem(at: index)
+        } else if !choices.isEmpty {
+            layoutPopup.selectItem(at: 0)
+        }
+        layoutPopup.isEnabled = choices.count == 2
+        exampleCheckButton?.isEnabled = choices.count == 2
+        if choices.count != 2 {
+            exampleReasonLabel?.stringValue = L10n.settingsExampleNoPair
+            exampleReasonLabel?.isHidden = false
+        }
+    }
+
+    @objc private func keySoundChanged(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        SettingsManager.shared.keySound = enabled
+        onKeySoundChanged?(enabled)
+    }
+
+    @objc private func learningEnabledChanged(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        SettingsManager.shared.learningEnabled = enabled
+        onLearningEnabledChanged?(enabled)
     }
 
     @objc private func perAppLayoutChanged(_ sender: NSButton) {
@@ -2392,6 +2570,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         // пере-populate, иначе метка устареет и можно выбрать хоткей = триггеру (молча мёртвый).
         if let p = switchHotkeyPopup { populateSwitchHotkeyPopup(p) }
         if let p = caseHotkeyPopup { populateCaseHotkeyPopup(p) }   // issue #29: та же логика для хоткея регистра
+        syncHotkeyDependentControls()
     }
 
     /// issue #14: попап второго хоткея — «Выключен» + те же модификаторы/комбо (без Caps Lock).
@@ -2445,6 +2624,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         SettingsManager.shared.switchHotkey = (sender.selectedItem?.representedObject as? String) ?? ""
         onTriggerChanged?()   // reconfigure перечитает и switchConfig
         if let p = caseHotkeyPopup { populateCaseHotkeyPopup(p) }   // issue #29: хоткей регистра не должен совпасть со сменой раскладки
+        syncHotkeyDependentControls()
     }
 
     /// issue #29: список хоткеев смены регистра. Гасим совпадения с триггером И с хоткеем смены
@@ -2471,6 +2651,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     @objc private func caseHotkeyChanged(_ sender: NSPopUpButton) {
         SettingsManager.shared.caseHotkey = (sender.selectedItem?.representedObject as? String) ?? ""
         onTriggerChanged?()
+        syncHotkeyDependentControls()
     }
 
     @objc private func caseDoubleTapChanged(_ sender: NSButton) {
@@ -2819,6 +3000,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             alert.informativeText = L10n.languageCode == "ru"
                 ? "включите журнал в разделе «расширенные», воспроизведите проблему и снова откройте журнал."
                 : "enable logging in Advanced, reproduce the problem, then open the log again."
+            alert.addButton(withTitle: L10n.commonOkay)
             alert.runModal()
         }
     }
@@ -2946,18 +3128,18 @@ extension SettingsWindowController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [self] in
                 updateDocumentSize()
                 scrollPaneToTop()
-                if number % 7 == 3 {
+                if number % 7 == Tab.rules.rawValue {
                     let passed = ruleEditor?.exerciseForReview() ?? false
                     NSLog("UI review rules search/selection/keyboard: %@", passed ? "PASS" : "FAIL")
                 }
-                if number % 7 == 4 {
+                if number % 7 == Tab.learning.rawValue {
                     let passed = learningListEditor?.exerciseForReview() ?? false
                     NSLog("UI review learning candidate/active actions: %@", passed ? "PASS" : "FAIL")
                     if learningListEditor?.showLearnedForReview() == true, let window {
                         updateDocumentSize(); window.displayIfNeeded()
                         Self.captureWindow(window, to: directory + (number < 7 ? "/light" : "/dark") + "-learned-rule-link.png")
                         ruleEditor?.resetReviewFilters()
-                        transitionToPage(4, animated: false)
+                        transitionToPage(Tab.learning.rawValue, animated: false)
                     }
                 }
                 window?.displayIfNeeded()
@@ -2966,7 +3148,7 @@ extension SettingsWindowController {
                     Self.captureWindow(window, to: directory + "/\(theme)-\(number % 7).png")
                 }
                 @MainActor func finishPage() {
-                    if number % 7 == 6 { ruleEditor?.captureDialogForReview() }
+                    if number % 7 == Tab.about.rawValue { ruleEditor?.captureDialogForReview() }
                     step(number + 1)
                 }
                 if let paneScrollView, let document = paneScrollView.documentView,

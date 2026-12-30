@@ -15,6 +15,8 @@ final class CaretIndicator {
     private var lastBadge = ""
     private var hideTimer: Timer?
     private var visible = false
+    private var requestGeneration: UInt64 = 0
+    nonisolated private let axQueue = DispatchQueue(label: "com.multiswitcher.caret-ax", qos: .userInteractive)
 
     /// Поставщик метки раскладки — обычно AppDelegate.badgeForCurrentLayout.
     var badgeProvider: () -> String = { "" }
@@ -45,6 +47,7 @@ final class CaretIndicator {
         backdrop.material = .hudWindow
         backdrop.blendingMode = .behindWindow
         backdrop.state = .active
+        backdrop.autoresizingMask = [.width, .height]
         backdrop.wantsLayer = true
         backdrop.layer?.cornerRadius = MultiInterfaceMetrics.Radius.xs
         backdrop.layer?.masksToBounds = true
@@ -73,10 +76,14 @@ final class CaretIndicator {
     }
 
     /// Любой ввод/клик пользователя → прячем (issue #10: «скрывать при печати»).
-    func userTyped() { if visible { hide() } }
+    func userTyped() {
+        requestGeneration &+= 1
+        if visible { hide() }
+    }
 
     /// Фича выключена / выход — снять окно и таймер.
     func teardown() {
+        requestGeneration &+= 1
         hideTimer?.invalidate(); hideTimer = nil
         panel.orderOut(nil)
         visible = false
@@ -86,10 +93,49 @@ final class CaretIndicator {
     // MARK: - Internals
 
     private func showAtCaret() {
-        guard let rect = axCaretRectAppKit() else { hide(); return }   // нет каретки → не показываем
+        guard SettingsManager.shared.caretFlag,
+              AXIsProcessTrusted(),
+              !AutoSwitchPolicy.secureInputActive,
+              !AutoSwitchPolicy.shouldDeferToRemoteClient,
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier != Bundle.main.bundleIdentifier,
+              let primaryHeight = NSScreen.screens.first?.frame.height else {
+            hide()
+            return
+        }
         let badge = badgeProvider()
         guard !badge.isEmpty else { hide(); return }
-        if badge != lastBadge { label.stringValue = badge; lastBadge = badge }
+
+        requestGeneration &+= 1
+        let generation = requestGeneration
+        let pid = app.processIdentifier
+        axQueue.async { [weak self] in
+            let topLeft = Self.queryCaretRectTopLeft(pid: pid)
+            DispatchQueue.main.async {
+                guard let self, self.requestGeneration == generation else { return }
+                guard SettingsManager.shared.caretFlag,
+                      !AutoSwitchPolicy.secureInputActive,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      let topLeft else {
+                    self.hide()
+                    return
+                }
+                var rect = topLeft
+                rect.origin.y = primaryHeight - topLeft.origin.y - topLeft.height
+                self.present(badge: badge, forCaret: rect)
+            }
+        }
+    }
+
+    private func present(badge: String, forCaret rect: NSRect) {
+        if badge != lastBadge {
+            label.stringValue = badge
+            lastBadge = badge
+            label.sizeToFit()
+            let width = max(30, ceil(label.fittingSize.width) + 12)
+            let height = max(24, ceil(label.fittingSize.height) + 6)
+            panel.setContentSize(NSSize(width: width, height: height))
+        }
         position(forCaret: rect)
         if !panel.isVisible { panel.orderFrontRegardless() }            // показ БЕЗ кражи фокуса
         fade(to: 1, duration: 0.12)
@@ -131,22 +177,10 @@ final class CaretIndicator {
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 
-    /// Каретка в координатах AppKit (низ-лево), или nil если недоступна / гвард не пустил.
-    private func axCaretRectAppKit() -> NSRect? {
-        guard SettingsManager.shared.caretFlag else { return nil }
-        guard AXIsProcessTrusted() else { return nil }
-        guard !AutoSwitchPolicy.secureInputActive else { return nil }          // не над полем пароля
-        let frontID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        // denylist авто-конверсии НЕ применяем: он про «не менять текст», а флаг ничего не меняет —
-        // в IDE/терминалах индикатор раскладки как раз полезен. Пароли закрыты secure-input выше.
-        guard !AutoSwitchPolicy.shouldDeferToRemoteClient else { return nil }  // удалёнка: каретка на той стороне
-        guard frontID != Bundle.main.bundleIdentifier else { return nil }      // не над своим окном
-
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        // Ограничиваем AX round-trip: с зависшим/занятым таргетом (или Chromium, чьё дерево
-        // только строится после AXManualAccessibility) дефолтный таймаут ~6с завесил бы главный
-        // поток. 0.25с — не успел, значит nil → hide(), без залипания UI на смене раскладки.
+    /// Запрос позиции каретки в глобальных координатах AX (верх-лево) на фоновой очереди,
+    /// чтобы таймаут 0.25с в тяжёлых Electron-окнах не блокировал главный поток.
+    nonisolated private static func queryCaretRectTopLeft(pid: pid_t) -> CGRect? {
+        let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.25)
         enableChromiumA11y(axApp)   // поднять ленивое дерево Electron/Chromium (идемпотентно)
         var focusedRaw: AnyObject?
@@ -155,17 +189,10 @@ final class CaretIndicator {
         guard CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         let element = focused as! AXUIElement
         // Нативные Cocoa → range-путь; веб/Electron → text-marker (приватные AX-атрибуты).
-        guard let topLeft = axCaretRectTopLeft(of: element) ?? axCaretRectViaTextMarker(of: element) else { return nil }
-
-        // AX отдаёт глобальные координаты с началом сверху-слева ОСНОВНОГО экрана; AppKit — снизу-слева.
-        // Отражаем по полной высоте основного экрана (screens.first), не по visibleFrame, не по целевому.
-        guard let primary = NSScreen.screens.first else { return nil }
-        var r = topLeft
-        r.origin.y = primary.frame.height - topLeft.origin.y - topLeft.height
-        return r
+        return axCaretRectTopLeft(of: element) ?? axCaretRectViaTextMarker(of: element)
     }
 
-    private func axCaretRectTopLeft(of element: AXUIElement) -> CGRect? {
+    nonisolated private static func axCaretRectTopLeft(of element: AXUIElement) -> CGRect? {
         var rangeValue: AnyObject?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
               let rv = rangeValue, CFGetTypeID(rv) == AXValueGetTypeID() else { return nil }
@@ -197,13 +224,13 @@ final class CaretIndicator {
     /// AXManualAccessibility (так делают TextSniper/PopClip). Идемпотентно (на уже включённом
     /// Chromium и на нативных приложениях — no-op). Без кэша по pid: pid переиспользуются при
     /// перезапуске приложений, а кэш «навсегда» ломал бы флаг для перезапущенного Electron.
-    private func enableChromiumA11y(_ axApp: AXUIElement) {
+    nonisolated private static func enableChromiumA11y(_ axApp: AXUIElement) {
         AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
     /// Веб/Electron: каретка приходит через AXTextMarker, а не CFRange. Приватные,
     /// недокументированные атрибуты (стабильны на практике годами).
-    private func axCaretRectViaTextMarker(of element: AXUIElement) -> CGRect? {
+    nonisolated private static func axCaretRectViaTextMarker(of element: AXUIElement) -> CGRect? {
         var markerRange: AnyObject?
         guard AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRange) == .success,
               let mr = markerRange else { return nil }

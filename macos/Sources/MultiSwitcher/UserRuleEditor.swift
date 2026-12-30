@@ -40,7 +40,7 @@ private final class RuleTableView: GraphiteTableView {
         let extra = width - minimum
         if previousViewportWidth == nil || abs(width - previousViewportWidth!) > 0.5 {
             let existingExtra = columns.reduce(CGFloat.zero) { $0 + max(0, $1.width - $1.minWidth) }
-            let defaults: [CGFloat] = [0.3, 0.25, 0.18, 0.27]
+            let defaults: [CGFloat] = [0.36, 0.24, 0.20, 0.20]
             for (index, column) in columns.enumerated() {
                 let weight = previousViewportWidth != nil && existingExtra > 0
                     ? max(0, column.width - column.minWidth) / existingExtra : defaults[index]
@@ -62,7 +62,7 @@ private final class RuleTableView: GraphiteTableView {
 
 /// Searchable editor for local, imported, and learned rules.
 @MainActor
-final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private enum Column {
         static let pattern = NSUserInterfaceItemIdentifier("rules.pattern")
         static let behavior = NSUserInterfaceItemIdentifier("rules.behavior")
@@ -72,10 +72,10 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     private let table = RuleTableView()
     private let searchField = GraphiteSearchField()
-    private let sourceFilter = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sourceFilter = GraphitePopUpButton(frame: .zero, pullsDown: false)
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
     var onPreferredHeightChange: ((CGFloat) -> Void)?
-    var preferredHeight: CGFloat { min(540, max(230, CGFloat(visibleEntries.count) * 31 + 184)) }
+    var preferredHeight: CGFloat { min(540, max(230, CGFloat(visibleEntries.count) * 31 + 150)) }
     private let sourceKinds: [ProfileRuleOrigin?] = [nil, .user, .learned, .punto]
     override init() {
         super.init()
@@ -139,8 +139,8 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
 
-        let columnWidths: [CGFloat] = [frame.width * 0.28, frame.width * 0.28,
-                                       frame.width * 0.18, frame.width * 0.26]
+        let columnWidths: [CGFloat] = [frame.width * 0.36, frame.width * 0.24,
+                                       frame.width * 0.20, frame.width * 0.20]
         addColumn(L10n.userRulesColumnPattern, identifier: Column.pattern, width: columnWidths[0])
         addColumn(L10n.userRulesColumnBehavior, identifier: Column.behavior, width: columnWidths[1])
         addColumn(L10n.userRulesColumnReplacement, identifier: Column.replacement, width: columnWidths[2])
@@ -155,12 +155,13 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
         table.gridColor = .separatorColor
         table.backgroundColor = .controlBackgroundColor
         table.selectionHighlightStyle = .regular
-        table.allowsMultipleSelection = false
+        table.allowsMultipleSelection = true
+        table.target = self
+        table.doubleAction = #selector(tableDoubleClicked)
         table.onDeleteSelection = { [weak self] in self?.deleteTapped() }
         let rowMenu = NSMenu(title: L10n.userRulesSourceUser)
-        let deleteItem = NSMenuItem(title: L10n.userRulesDelete, action: #selector(deleteTapped), keyEquivalent: "")
-        deleteItem.target = self
-        rowMenu.addItem(deleteItem)
+        rowMenu.delegate = self
+        rowMenu.autoenablesItems = false
         table.menu = rowMenu
         table.dataSource = self
         table.delegate = self
@@ -213,15 +214,21 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
         deleteButton?.toolTip = L10n.userRulesDeleteHint
         restorePuntoButton?.isEnabled = SettingsManager.shared.removedPuntoRuleCount > 0
 
+        sourceFilter.setContentHuggingPriority(.required, for: .horizontal)
+        sourceFilter.setContentCompressionResistancePriority(.required, for: .horizontal)
+        searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         NSLayoutConstraint.activate([
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             searchField.topAnchor.constraint(equalTo: root.topAnchor),
+            sourceFilter.leadingAnchor.constraint(equalTo: searchField.trailingAnchor, constant: 8),
+            sourceFilter.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sourceFilter.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
+            sourceFilter.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
             hint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             hint.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            sourceFilter.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sourceFilter.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
-            hint.topAnchor.constraint(equalTo: sourceFilter.bottomAnchor, constant: 8),
+            hint.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
             toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             toolbar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -334,7 +341,39 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        table.needsDisplay = true
         updateSelectionButtons()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let selected = selectedRules()
+        guard !selected.isEmpty else { return }
+        if selected.count == 1, let rule = selected.first {
+            if rule.origin == .user {
+                let editItem = NSMenuItem(title: L10n.userRulesEdit, action: #selector(editTapped), keyEquivalent: "")
+                editItem.target = self
+                menu.addItem(editItem)
+                let toggleItem = NSMenuItem(
+                    title: rule.enabled ? L10n.userRulesDisable : L10n.userRulesEnable,
+                    action: #selector(toggleSelectedRuleEnabled),
+                    keyEquivalent: ""
+                )
+                toggleItem.target = self
+                menu.addItem(toggleItem)
+            } else {
+                let duplicateItem = NSMenuItem(title: L10n.userRulesDuplicateForEdit, action: #selector(duplicateSelectedRule), keyEquivalent: "")
+                duplicateItem.target = self
+                menu.addItem(duplicateItem)
+            }
+            menu.addItem(.separator())
+        }
+        let deleteTitle = selected.count > 1
+            ? "\(L10n.userRulesDelete) (\(selected.count))"
+            : L10n.userRulesDelete
+        let deleteItem = NSMenuItem(title: deleteTitle, action: #selector(deleteTapped), keyEquivalent: "")
+        deleteItem.target = self
+        menu.addItem(deleteItem)
     }
 
     func reloadFromStore() {
@@ -345,8 +384,10 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
     @objc private func searchChanged(_ sender: NSSearchField) { applySearch() }
 
     private func applySearch() {
-        let previousRow = table.selectedRow
-        let selectedID = visibleEntries.indices.contains(previousRow) ? visibleEntries[previousRow].id : nil
+        let previousRow = table.selectedRowIndexes.first ?? -1
+        let selectedIDs = Set(table.selectedRowIndexes.compactMap { row in
+            visibleEntries.indices.contains(row) ? visibleEntries[row].id : nil
+        })
         let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = sourceKinds[max(0, sourceFilter.indexOfSelectedItem)]
         let matchingSource = entries.filter { source == nil || $0.origin == source }
@@ -356,9 +397,13 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
         table.reloadData()
-        if let selectedID {
-            let index = visibleEntries.firstIndex { $0.id == selectedID } ?? min(previousRow, visibleEntries.count - 1)
-            if index >= 0 { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+        var selection = IndexSet(visibleEntries.indices.filter { selectedIDs.contains(visibleEntries[$0].id) })
+        if selection.isEmpty, !selectedIDs.isEmpty {
+            let index = min(previousRow, visibleEntries.count - 1)
+            if index >= 0 { selection.insert(index) }
+        }
+        if !selection.isEmpty {
+            table.selectRowIndexes(selection, byExtendingSelection: false)
         }
         emptyStateLabel.isHidden = !visibleEntries.isEmpty
         updateSelectionButtons()
@@ -366,15 +411,59 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     private func updateSelectionButtons() {
-        let row = table.selectedRow
-        let selected = visibleEntries.indices.contains(row) ? visibleEntries[row] : nil
-        editButton?.isEnabled = selected?.origin == .user
-        deleteButton?.isEnabled = selected != nil
-        deleteButton?.toolTip = selected.map {
+        let selected = selectedRules()
+        let single = selected.count == 1 ? selected.first : nil
+        editButton?.isEnabled = single?.origin == .user
+        deleteButton?.isEnabled = !selected.isEmpty
+        deleteButton?.toolTip = single.map {
             L10n.userRulesDeleteSelectedHint($0.pattern)
         } ?? L10n.userRulesDeleteHint
-        table.menu?.items.first?.isEnabled = selected != nil
         restorePuntoButton?.isEnabled = SettingsManager.shared.removedPuntoRuleCount > 0
+    }
+
+    @objc private func tableDoubleClicked() {
+        guard table.clickedRow >= 0, visibleEntries.indices.contains(table.clickedRow) else { return }
+        let rule = visibleEntries[table.clickedRow]
+        if rule.origin == .user {
+            editTapped()
+        } else {
+            duplicateSelectedRule()
+        }
+    }
+
+    @objc private func toggleSelectedRuleEnabled() {
+        guard let rule = selectedEditableRule() else { return }
+        do {
+            if try SettingsManager.shared.setUserRuleEnabled(rule, enabled: !rule.enabled) {
+                reloadFromStore()
+                onRulesChanged?()
+            }
+        } catch {
+            showAlert(title: L10n.userRulesSaveFailure, message: error.localizedDescription, style: .warning)
+        }
+    }
+
+    @objc private func duplicateSelectedRule() {
+        guard let source = selectedRule() else { return }
+        let draft = ProfileRule(
+            id: UUID().uuidString,
+            pattern: source.pattern,
+            replacement: source.replacement,
+            match: source.match == .unverifiedPunto ? .exact : source.match,
+            action: source.action,
+            enabled: true,
+            caseSensitive: source.caseSensitive,
+            origin: .user,
+            semanticStatus: .verified
+        )
+        guard let created = presentRuleEditor(existing: draft, isNew: true) else { return }
+        var rules = SettingsManager.shared.userRules
+        guard !rules.contains(where: { equivalent($0, created) }) else {
+            showAlert(title: L10n.userRulesDuplicate, message: created.pattern, style: .informational)
+            return
+        }
+        rules.append(created)
+        save(rules)
     }
 
     @objc private func addTapped() {
@@ -401,13 +490,22 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     @objc private func deleteTapped() {
-        guard let selected = selectedRule() else { return }
+        let selected = selectedRules()
+        guard let first = selected.first else { return }
+        let title = selected.count == 1
+            ? L10n.userRulesDeleteTitle
+            : L10n.userRulesDeleteMultipleTitle(selected.count)
+        let detail = selected.count == 1
+            ? L10n.userRulesDeleteMessage(first.pattern, sourceTitle(first.origin))
+            : L10n.userRulesDeleteMultipleMessage(
+                selected.prefix(8).map(\.pattern).joined(separator: ", ") + (selected.count > 8 ? ", …" : "")
+            )
         MultiDeletionConfirmation.request(window: table.window,
             defaults: MultiAuditEnvironment.defaults(appID: "com.multiswitcher.app"), kind: "rules",
-            title: L10n.userRulesDeleteTitle,
-            detail: L10n.userRulesDeleteMessage(selected.pattern, sourceTitle(selected.origin)),
+            title: title,
+            detail: detail,
             russian: L10n.languageCode == "ru") { [weak self] in
-                guard try SettingsManager.shared.deleteRule(selected) else { return }
+                guard try SettingsManager.shared.deleteRules(selected) else { return }
                 self?.reloadFromStore(); self?.onRulesChanged?()
             }
     }
@@ -530,16 +628,21 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
+    private func selectedRules() -> [ProfileRule] {
+        table.selectedRowIndexes.compactMap { row in
+            visibleEntries.indices.contains(row) ? visibleEntries[row] : nil
+        }
+    }
+
     private func selectedEditableRule() -> ProfileRule? {
-        let row = table.selectedRow
-        guard visibleEntries.indices.contains(row), visibleEntries[row].origin == .user else { return nil }
-        return visibleEntries[row]
+        let selected = selectedRules()
+        guard selected.count == 1, let first = selected.first, first.origin == .user else { return nil }
+        return first
     }
 
     private func selectedRule() -> ProfileRule? {
-        let row = table.selectedRow
-        guard visibleEntries.indices.contains(row) else { return nil }
-        return visibleEntries[row]
+        let selected = selectedRules()
+        return selected.count == 1 ? selected.first : nil
     }
 
     private func sourceTitle(_ origin: ProfileRuleOrigin) -> String {
@@ -602,14 +705,10 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
     func captureDialogForReview() { _ = presentRuleEditor(existing: nil) }
 
-    private func presentRuleEditor(existing: ProfileRule?) -> ProfileRule? {
-        let alert = GraphiteAlert()
-        alert.messageText = existing == nil ? L10n.userRulesAddTitle : L10n.userRulesEditTitle
-        alert.informativeText = L10n.userRulesDialogHint
-        alert.addButton(withTitle: L10n.userRulesSave)
-        alert.addButton(withTitle: L10n.commonCancel)
+    private func presentRuleEditor(existing: ProfileRule?, isNew: Bool = false) -> ProfileRule? {
+        let dialogTitle = (existing == nil || isNew) ? L10n.userRulesAddTitle : L10n.userRulesEditTitle
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 240))
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 244))
         func label(_ title: String, y: CGFloat) {
             let field = NSTextField(labelWithString: title)
             field.frame = NSRect(x: 0, y: y, width: 132, height: 22)
@@ -627,25 +726,25 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
             return popup
         }
 
-        label(L10n.userRulesPattern, y: 207)
-        let pattern = GraphiteTextField(frame: NSRect(x: 140, y: 206, width: 380, height: 24))
+        label(L10n.userRulesPattern, y: 211)
+        let pattern = GraphiteTextField(frame: NSRect(x: 140, y: 210, width: 380, height: 24))
         pattern.placeholderString = L10n.userRulesPatternPlaceholder
         pattern.setAccessibilityLabel(L10n.userRulesPattern)
         pattern.stringValue = existing?.pattern ?? ""
         accessory.addSubview(pattern)
 
-        label(L10n.userRulesMatch, y: 164)
+        label(L10n.userRulesMatch, y: 168)
         let modeIndex = matchModes.firstIndex(of: existing?.match == .unverifiedPunto ? .exact : existing?.match ?? .exact) ?? 0
-        let modePopup = addPopup(titles: matchModes.map(matchTitle), selected: modeIndex, y: 163)
+        let modePopup = addPopup(titles: matchModes.map(matchTitle), selected: modeIndex, y: 167)
         modePopup.setAccessibilityLabel(L10n.userRulesMatch)
 
-        label(L10n.userRulesAction, y: 121)
+        label(L10n.userRulesAction, y: 125)
         let actionIndex = actions.firstIndex(of: existing?.action ?? .neverConvert) ?? 0
-        let actionPopup = addPopup(titles: actions.map(actionTitle), selected: actionIndex, y: 120)
+        let actionPopup = addPopup(titles: actions.map(actionTitle), selected: actionIndex, y: 124)
         actionPopup.setAccessibilityLabel(L10n.userRulesAction)
 
-        label(L10n.userRulesReplacement, y: 78)
-        let replacement = GraphiteTextField(frame: NSRect(x: 140, y: 77, width: 380, height: 24))
+        label(L10n.userRulesReplacement, y: 82)
+        let replacement = GraphiteTextField(frame: NSRect(x: 140, y: 81, width: 380, height: 24))
         replacement.stringValue = existing?.replacement ?? ""
         replacement.placeholderString = L10n.userRulesReplacementPlaceholder
         replacement.setAccessibilityLabel(L10n.userRulesReplacement)
@@ -656,19 +755,31 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
         actionPopup.action = #selector(ruleActionChanged(_:))
 
         let caseCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.userRulesCaseSensitive, target: nil, action: nil)
-        caseCheckbox.frame = NSRect(x: 0, y: 30, width: 230, height: 22)
+        caseCheckbox.frame = NSRect(x: 0, y: 26, width: 244, height: 28)
         caseCheckbox.state = existing?.caseSensitive == true ? .on : .off
         accessory.addSubview(caseCheckbox)
         let enabledCheckbox = GraphiteToggleButton(checkboxWithTitle: L10n.userRulesEnabled, target: nil, action: nil)
-        enabledCheckbox.frame = NSRect(x: 250, y: 30, width: 260, height: 22)
+        enabledCheckbox.frame = NSRect(x: 260, y: 26, width: 260, height: 28)
         enabledCheckbox.state = existing?.enabled == false ? .off : .on
         accessory.addSubview(enabledCheckbox)
 
-        let editorWindow = GraphiteDialogPanel(title: alert.messageText, message: alert.informativeText,
+        let editorWindow = GraphiteDialogPanel(title: dialogTitle, message: L10n.userRulesDialogHint,
             accessory: accessory, confirm: L10n.userRulesSave, cancel: L10n.commonCancel)
         editorWindow.collectionBehavior = [.managed, .fullScreenNone]
         editorWindow.standardWindowButton(.zoomButton)?.isEnabled = false
         editorWindow.initialFirstResponder = pattern
+        editorWindow.onValidate = { [weak self] in
+            guard let self else { return nil }
+            let text = pattern.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mode = self.matchModes[modePopup.indexOfSelectedItem]
+            let action = self.actions[actionPopup.indexOfSelectedItem]
+            let replacementText = replacement.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ProfileRuleEngine.isValidPattern(text, mode: mode),
+                  action != .replace || (!replacementText.isEmpty && replacementText.count <= 4096) else {
+                return L10n.userRulesInvalidMessage
+            }
+            return nil
+        }
         defer { dialogReplacementField = nil }
         if let directory = ProcessInfo.processInfo.environment["MULTISWITCHER_UI_REVIEW"] ?? ProcessInfo.processInfo.environment["MULTI_ECOSYSTEM_REVIEW"] {
             let theme = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light"
@@ -685,13 +796,8 @@ final class UserRuleEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate
         let mode = matchModes[modePopup.indexOfSelectedItem]
         let action = actions[actionPopup.indexOfSelectedItem]
         let replacementText = replacement.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ProfileRuleEngine.isValidPattern(text, mode: mode),
-              action != .replace || (!replacementText.isEmpty && replacementText.count <= 4096) else {
-            showAlert(title: L10n.userRulesInvalidTitle, message: L10n.userRulesInvalidMessage, style: .warning)
-            return nil
-        }
         return ProfileRule(
-            id: existing?.id ?? UUID().uuidString,
+            id: (isNew ? nil : existing?.id) ?? UUID().uuidString,
             pattern: text,
             replacement: action == .replace ? replacementText : nil,
             match: mode,

@@ -199,17 +199,46 @@ enum AutoSwitchPolicy {
     static let defaultDeniedApps: [String] = [
         "com.apple.Terminal", "com.googlecode.iterm2", "net.kovidgoyal.kitty",
         "io.alacritty", "com.github.wez.wezterm", "dev.warp.Warp-Stable", "co.zeit.hyper",
+        "com.mitchellh.ghostty",
         "com.apple.dt.Xcode", "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders",
-        "com.sublimetext.4", "com.todesktop.230313mzl4w4u92", "com.google.android.studio",
+        "com.sublimetext.4", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed",
+        "com.google.android.studio",
         "com.jetbrains.*",
+        "com.apple.Passwords", "com.apple.keychainaccess",
         "com.1password.1password", "com.agilebits.onepassword7",
         "com.bitwarden.desktop", "org.keepassxc.keepassxc",
     ]
 
     /// Менеджеры паролей — несъёмные из списка в UI (безопасность).
     static let protectedApps: Set<String> = [
+        "com.apple.Passwords", "com.apple.keychainaccess",
         "com.1password.1password", "com.agilebits.onepassword7",
         "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+    ]
+
+    /// Human-readable fallback names when a default app is not installed on this Mac.
+    static let knownAppDisplayNames: [String: String] = [
+        "com.apple.Terminal": "Terminal",
+        "com.googlecode.iterm2": "iTerm2",
+        "net.kovidgoyal.kitty": "Kitty",
+        "io.alacritty": "Alacritty",
+        "com.github.wez.wezterm": "WezTerm",
+        "dev.warp.Warp-Stable": "Warp",
+        "co.zeit.hyper": "Hyper",
+        "com.mitchellh.ghostty": "Ghostty",
+        "com.apple.dt.Xcode": "Xcode",
+        "com.microsoft.VSCode": "VS Code",
+        "com.microsoft.VSCodeInsiders": "VS Code Insiders",
+        "com.sublimetext.4": "Sublime Text",
+        "com.todesktop.230313mzl4w4u92": "Cursor",
+        "dev.zed.Zed": "Zed",
+        "com.google.android.studio": "Android Studio",
+        "com.apple.Passwords": "Passwords",
+        "com.apple.keychainaccess": "Keychain Access",
+        "com.1password.1password": "1Password",
+        "com.agilebits.onepassword7": "1Password 7",
+        "com.bitwarden.desktop": "Bitwarden",
+        "org.keepassxc.keepassxc": "KeePassXC",
     ]
 
     /// Терминалы: в них нет OS-выделения текста, поэтому «конвертация строки» (#24) через
@@ -219,6 +248,7 @@ enum AutoSwitchPolicy {
     static let terminalApps: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "net.kovidgoyal.kitty",
         "io.alacritty", "com.github.wez.wezterm", "dev.warp.Warp-Stable", "co.zeit.hyper",
+        "com.mitchellh.ghostty",
     ]
     static func isTerminalApp(_ bundleID: String?) -> Bool {
         guard let id = bundleID else { return false }

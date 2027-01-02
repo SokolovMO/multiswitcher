@@ -275,6 +275,20 @@ private final class SettingsThemeChoice: MultiThemeChoiceButton {
     required init?(coder: NSCoder) { fatalError("not implemented") }
 }
 
+/// Dynamic opaque canvas matching MultiShift/ReturnKit in both live drawing and cacheDisplay snapshots.
+@MainActor
+private final class SettingsCanvasView: NSView {
+    override var isOpaque: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        DesignPalette.window.setFill()
+        dirtyRect.fill()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 /// Dynamic system-colored grouped surface for preference clusters.
 @MainActor
 private final class SettingsCardBackground: NSView {
@@ -371,25 +385,7 @@ private enum SettingsCardMetrics {
     static let formLabelGap: CGFloat = MultiInterfaceMetrics.Space.md
 }
 
-/// The same theme action is available on every page, including in compact mode.
-@MainActor
-private final class SettingsThemeButton: NSButton {
-    var isDark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refresh()
-    }
-
-    func refresh() {
-        let label = isDark ? L10n.lightThemeAction : L10n.darkThemeAction
-        let symbol = isDark ? "sun.max" : "moon"
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
-        toolTip = label
-        setAccessibilityLabel(label)
-    }
-}
+/// Canonical bordered theme button is shared from MultiDesignKit.swift.
 
 /// Monochrome AЯ app signature with colors that invert naturally with macOS appearance.
 @MainActor
@@ -475,6 +471,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private var layout1Popup: NSPopUpButton?
     private var layout2Popup: NSPopUpButton?
     private var themeChoices: [SettingsThemeChoice] = []
+    private var themeButtons: [MultiThemeButton] = []
     private var languagePopup: NSPopUpButton?
     private var switchHotkeyPopup: NSPopUpButton?   // issue #20/#3: пере-populate при смене триггера
     private var caseHotkeyPopup: NSPopUpButton?     // issue #29
@@ -558,7 +555,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         win.isReleasedWhenClosed = false
         win.delegate = self
 
-        let root = NSView(frame: win.contentView!.bounds)
+        let root = SettingsCanvasView(frame: win.contentView!.bounds)
         root.autoresizingMask = [.width, .height]
         root.autoresizesSubviews = true
         root.wantsLayer = true
@@ -587,15 +584,17 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         paneScroll.hasVerticalScroller = true
         paneScroll.hasHorizontalScroller = false
         paneScroll.autohidesScrollers = true
-        paneScroll.drawsBackground = false
+        paneScroll.drawsBackground = true
+        paneScroll.backgroundColor = DesignPalette.window
         paneScroll.autoresizingMask = [.width, .height]
         paneScroll.documentView = tabView
         let host = MultiSidebarHost(detail: paneScroll)
         host.frame = root.bounds
         host.reduceMotionOverride = InterfaceMotion.disabled
         host.configure(appName: "multiswitcher", items: ecosystemItems, selected: "0")
-        host.onSelect = { [weak self] id in
+        host.onSelect = { [weak self, weak host] id in
             guard let index = Int(id) else { return }
+            host?.focusSelectedRow()
             self?.transitionToPage(index, animated: true)
         }
         host.onGeometry = { [weak self] in self?.updateDocumentSize() }
@@ -1352,19 +1351,18 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             subtitle.maximumNumberOfLines = 0
             subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let labels = settingsVerticalStack([title, subtitle], spacing: 4)
-            let theme = SettingsThemeButton(frame: .zero)
+            let theme = MultiThemeButton(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
             theme.identifier = .init("settings.quickTheme")
-            theme.setButtonType(.momentaryPushIn)
-            theme.bezelStyle = .flexiblePush
-            theme.imagePosition = .imageOnly
-            theme.target = self
-            theme.action = #selector(toggleTheme(_:))
-            theme.refresh()
-            let menu = NSMenu()
-            let system = menu.addItem(withTitle: L10n.systemThemeAction,
-                                      action: #selector(useSystemTheme), keyEquivalent: "")
-            system.target = self
-            theme.menu = menu
+            theme.russian = L10n.languageCode == "ru"
+            theme.isSystemSelected = DesignTheme.shared.preference == .system
+            theme.onToggle = { [weak self, weak theme] in
+                guard let self, let theme else { return }
+                self.selectTheme(theme.isDark ? .light : .dark)
+            }
+            theme.onSelectSystem = { [weak self] in
+                self?.selectTheme(.system)
+            }
+            themeButtons.append(theme)
             let heading = NSView()
             theme.translatesAutoresizingMaskIntoConstraints = false
             heading.addSubview(labels)
@@ -1487,10 +1485,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         refreshMotionPreference()
     }
 
-    @objc private func toggleTheme(_ sender: SettingsThemeButton) {
-        selectTheme(sender.isDark ? .light : .dark)
-    }
-
     @objc private func useSystemTheme() { selectTheme(.system) }
 
     @objc private func themeChoiceChanged(_ sender: SettingsThemeChoice) {
@@ -1499,7 +1493,12 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
     private func selectTheme(_ theme: InterfaceTheme) {
         for choice in themeChoices { choice.selected = choice.theme == theme }
-        DesignTheme.shared.preference = theme
+        for button in themeButtons {
+            button.isSystemSelected = theme == .system
+            button.russian = L10n.languageCode == "ru"
+        }
+        DesignTheme.shared.setPreference(theme, animated: true)
+        for button in themeButtons { button.refresh() }
         window?.contentView?.needsDisplay = true
     }
 

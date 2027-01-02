@@ -6,6 +6,12 @@ Public builds are distributed through the [official website](https://sokolovmo.r
 and the app's Sparkle updater. Version numbers below refer to those builds, not
 GitHub Releases.
 
+## 0.4.8 (82) — 2027-01-02
+
+- Replaced the legacy flexiblePush header theme button with the shared `MultiDesignKit.swift` control matching `sokolovmo.ru`: bordered 40×40 surface, static hit area, tactile inner press, and 220 ms icon turn.
+- Added the 550 ms top-to-bottom theme curtain transition (`cubic-bezier(0.76, 0, 0.24, 1)`), honoring Reduce Motion and the in-app animations toggle.
+- Added hover feedback to Appearance theme cards, matching MultiShift and ReturnKit.
+
 ## 0.4.7 (81) — 2026-12-30
 
 - Settings pages respond immediately while the sidebar selection moves into place. Keyboard navigation is instant.

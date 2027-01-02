@@ -63,15 +63,14 @@ def feed(version, build, base, archive, signature, size, source):
     ET.SubElement(item, 'link').text = base
     for language, heading, detail, label in [
         ('ru', 'Обновление MultiSwitcher',
-         'Разделы настроек открываются сразу. В каждом есть кнопка смены темы. '
-         'Плавные переходы можно отключить в разделе «Оформление». '
-         'Сброс запомненных раскладок теперь требует подтверждения. '
-         'Исправлено удаление похожих правил и обновление списка после обучения. Обновиться можно здесь или вручную через Homebrew.',
+         'Кнопка смены темы в заголовке настроек и шторка переключения темы теперь совпадают со стилем sokolovmo.ru: '
+         'единая рамка 40×40 вместо системной кнопки flexiblePush, плавный переворот иконки и раскрытие новой темы сверху вниз. '
+         'Карточки выбора темы в разделе «Оформление» получили мягкий hover-отклик.',
          'Исходный код выпуска'),
         ('en', 'MultiSwitcher update',
-         'Settings pages open immediately. Switch themes on any page or turn off transitions in Appearance. '
-         'Resetting remembered layouts now asks for confirmation. '
-         'Fixed deletion of similar rules and refreshed the rules list after learning changes. Update here or manually with Homebrew.',
+         'The header theme toggle and top-to-bottom theme curtain now match sokolovmo.ru: '
+         'unified 40×40 bordered control replacing the legacy flexiblePush bezel, 220 ms icon turn, and smooth 550 ms reveal. '
+         'Appearance theme cards now include subtle hover feedback.',
          'Release source code')]:
         ET.SubElement(item, 'description', {
             '{http://www.w3.org/XML/1998/namespace}lang': language

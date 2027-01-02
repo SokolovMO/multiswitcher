@@ -41,9 +41,9 @@ MultiSwitcher — нативное приложение для macOS, котор
 <sub>10 секунд о работе приложения. <a href="https://sokolovmo.ru/multiswitcher/#video">открыть полное видео со звуком</a>.</sub>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/interface-audit-2026-11-06/final-matrix/dark-0.png">
-  <source media="(prefers-color-scheme: light)" srcset="design/interface-audit-2026-11-06/final-matrix/light-0.png">
-  <img src="design/interface-audit-2026-11-06/final-matrix/light-0.png" alt="Основные настройки MultiSwitcher: горячие клавиши и состояние разрешений macOS" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/screenshot-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshot-light.png">
+  <img src=".github/assets/screenshot-light.png" alt="Основные настройки MultiSwitcher: горячие клавиши, кнопка смены темы и состояние разрешений macOS" width="820">
 </picture>
 
 <sub>Реальный интерфейс из проверки приложения. Оформление соответствует выбранной теме.</sub>

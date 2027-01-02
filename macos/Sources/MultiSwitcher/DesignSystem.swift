@@ -87,17 +87,35 @@ final class DesignTheme {
     private var windowObserver: NSObjectProtocol?
     var preference: InterfaceTheme {
         get { InterfaceTheme(rawValue: SettingsManager.shared.interfaceTheme) ?? .system }
-        set { SettingsManager.shared.interfaceTheme = newValue.rawValue; apply() }
+        set { SettingsManager.shared.interfaceTheme = newValue.rawValue; apply(animated: false) }
     }
-    func apply() {
-        NSApp.appearance = preference.appearance
-        for window in NSApp.windows {
-            window.appearance = preference.appearance
-            window.effectiveAppearance.performAsCurrentDrawingAppearance {
-                if window is MultiBoundedWindow, let content = window.contentView { DesignStyler.apply(content) }
+    func setPreference(_ theme: InterfaceTheme, animated: Bool) {
+        SettingsManager.shared.interfaceTheme = theme.rawValue
+        apply(animated: animated)
+    }
+    func apply(animated: Bool = false) {
+        MultiMotion.instantMotionProvider = { InterfaceMotion.disabled }
+        let applyChanges = {
+            NSApp.appearance = self.preference.appearance
+            for window in NSApp.windows {
+                window.appearance = self.preference.appearance
+                window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    if window is MultiBoundedWindow, let content = window.contentView { DesignStyler.apply(content) }
+                }
             }
+            self.updateIcon()
+            NotificationCenter.default.post(name: .multiswitcherThemeChanged, object: nil)
         }
-        updateIcon()
+        if animated {
+            MultiThemeCurtain.transition(
+                windows: NSApp.windows,
+                targetAppearance: preference.appearance,
+                instant: DesignPalette.reducedMotion,
+                apply: applyChanges
+            )
+        } else {
+            applyChanges()
+        }
         if windowObserver == nil {
             windowObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { note in
                 guard let window = note.object as? NSWindow else { return }
@@ -112,7 +130,6 @@ final class DesignTheme {
                 Task { @MainActor in DesignTheme.shared.updateIcon() }
             }
         }
-        NotificationCenter.default.post(name: .multiswitcherThemeChanged, object: nil)
     }
     func updateIcon() {
         NSApp.applicationIconImage = MultiBrandIcon.switcher

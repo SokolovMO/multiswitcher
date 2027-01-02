@@ -67,10 +67,158 @@ import MultiSwitcherCore
 
 @MainActor enum MultiMotion {
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var instantMotionProvider: (() -> Bool)?
+    static var instant: Bool { reduced || (instantMotionProvider?() ?? false) }
     static var keyboard: Bool { NSApp.currentEvent?.type == .keyDown }
     static var timing: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1) }
+    static var curtainTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.76, 0, 0.24, 1) }
     static var navigation: Animation? {
-        reduced || keyboard ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: MultiInterfaceMetrics.navigationDuration)
+        instant || keyboard ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: MultiInterfaceMetrics.navigationDuration)
+    }
+}
+
+/// Top-to-bottom theme curtain matching sokolovmo.ru (550 ms, cubic-bezier(0.76, 0, 0.24, 1)).
+/// Captures the previous frame as a non-interactive overlay mask and sweeps it downward to reveal the new theme.
+@MainActor enum MultiThemeCurtain {
+    static let duration: CFTimeInterval = 0.55
+
+    private final class OverlayView: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        let snapshotLayer = CALayer()
+        let maskLayer = CALayer()
+        var cleanupTimer: Timer?
+        var accessibilityObserver: NSObjectProtocol?
+
+        init(frame: NSRect, image: CGImage, scale: CGFloat) {
+            super.init(frame: frame)
+            autoresizingMask = [.width, .height]
+            wantsLayer = true
+            let root = CALayer()
+            root.isGeometryFlipped = true
+            root.frame = NSRect(origin: .zero, size: frame.size)
+            snapshotLayer.frame = root.bounds
+            snapshotLayer.contents = image
+            snapshotLayer.contentsScale = scale
+            snapshotLayer.contentsGravity = .resize
+            snapshotLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            maskLayer.backgroundColor = NSColor.black.cgColor
+            maskLayer.anchorPoint = CGPoint(x: 0, y: 1)
+            maskLayer.position = CGPoint(x: 0, y: root.bounds.height)
+            maskLayer.bounds = CGRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height)
+            snapshotLayer.mask = maskLayer
+            root.addSublayer(snapshotLayer)
+            layer = root
+            accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { self?.dismiss() }
+                }
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("not supported") }
+
+        func startReveal() {
+            let startHeight = maskLayer.bounds.height
+            guard startHeight > 0 else { dismiss(); return }
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                Task { @MainActor [weak self] in self?.dismiss() }
+            }
+            let anim = CABasicAnimation(keyPath: "bounds.size.height")
+            anim.fromValue = startHeight
+            anim.toValue = 0
+            anim.duration = MultiThemeCurtain.duration
+            anim.timingFunction = MultiMotion.curtainTiming
+            anim.fillMode = .forwards
+            anim.isRemovedOnCompletion = false
+            maskLayer.bounds.size.height = 0
+            maskLayer.add(anim, forKey: "curtain-reveal")
+            CATransaction.commit()
+            cleanupTimer = Timer.scheduledTimer(withTimeInterval: MultiThemeCurtain.duration + 0.1, repeats: false) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.dismiss() }
+            }
+        }
+
+        func dismiss() {
+            cleanupTimer?.invalidate()
+            cleanupTimer = nil
+            if let obs = accessibilityObserver {
+                NSWorkspace.shared.notificationCenter.removeObserver(obs)
+                accessibilityObserver = nil
+            }
+            maskLayer.removeAllAnimations()
+            removeFromSuperview()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                cleanupTimer?.invalidate()
+                cleanupTimer = nil
+                if let obs = accessibilityObserver {
+                    NSWorkspace.shared.notificationCenter.removeObserver(obs)
+                    accessibilityObserver = nil
+                }
+                maskLayer.removeAllAnimations()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+    }
+
+    private static func removeOverlays(in view: NSView) {
+        view.subviews.compactMap { $0 as? OverlayView }.forEach { $0.dismiss() }
+    }
+
+    static func transition(windows: [NSWindow],
+                           targetAppearance: NSAppearance?,
+                           instant: Bool = false,
+                           apply: () -> Void) {
+        let env = ProcessInfo.processInfo.environment
+        let shouldSkip = instant
+            || MultiMotion.instant
+            || env["MULTI_ECOSYSTEM_REVIEW"] != nil
+        let systemIsDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        let targetIsDark = targetAppearance.map { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua } ?? systemIsDark
+        let visibleTargets: [NSWindow] = shouldSkip ? [] : windows.filter { window in
+            guard window.isVisible, !window.isMiniaturized, let content = window.contentView,
+                  content.bounds.width > 1, content.bounds.height > 1 else { return false }
+            let currentIsDark = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return currentIsDark != targetIsDark
+        }
+        // Always clear any prior overlay on rapid spam-clicks before snapshotting.
+        windows.compactMap(\.contentView).forEach(removeOverlays)
+        guard !visibleTargets.isEmpty else {
+            apply()
+            return
+        }
+        var overlays: [OverlayView] = []
+        for window in visibleTargets {
+            guard let content = window.contentView else { continue }
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { continue }
+            content.cacheDisplay(in: content.bounds, to: rep)
+            guard let image = rep.cgImage else { continue }
+            let overlay = OverlayView(frame: content.bounds, image: image, scale: window.backingScaleFactor)
+            content.addSubview(overlay, positioned: .above, relativeTo: nil)
+            overlays.append(overlay)
+        }
+        guard !overlays.isEmpty else {
+            apply()
+            return
+        }
+        apply()
+        for window in visibleTargets {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.contentView?.displayIfNeeded()
+        }
+        CATransaction.flush()
+        for overlay in overlays {
+            overlay.startReveal()
+        }
     }
 }
 
@@ -1240,6 +1388,8 @@ class MultiThemeChoiceButton: NSButton {
     var selected = false {
         didSet { state = selected ? .on : .off; needsDisplay = true }
     }
+    private var hovered = false
+    private var tracking: NSTrackingArea?
     init(value: String, title: String, target: AnyObject, action: Selector) {
         self.value = value
         super.init(frame: .zero)
@@ -1252,16 +1402,26 @@ class MultiThemeChoiceButton: NSButton {
     }
     required init?(coder: NSCoder) { fatalError("not implemented") }
     override var intrinsicContentSize: NSSize { NSSize(width: 130, height: 98) }
+    override func updateTrackingAreas() {
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area); tracking = area
+        super.updateTrackingAreas()
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func becomeFirstResponder() -> Bool { let result = super.becomeFirstResponder(); needsDisplay = true; return result }
     override func resignFirstResponder() -> Bool { let result = super.resignFirstResponder(); needsDisplay = true; return result }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
         let radius = MultiInterfaceMetrics.Radius.lg
         let outer = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius)
-        (isHighlighted ? MultiDesign.selected : MultiDesign.inset).setFill()
+        let fill: NSColor = isHighlighted ? MultiDesign.selected : (hovered && !selected ? MultiDesign.selected.withAlphaComponent(0.55) : MultiDesign.inset)
+        fill.setFill()
         outer.fill()
         let strong = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        (selected ? MultiDesign.ink : (strong ? MultiDesign.secondary : MultiDesign.line)).setStroke()
+        let stroke: NSColor = selected ? MultiDesign.ink : (hovered ? MultiDesign.secondary.withAlphaComponent(0.55) : (strong ? MultiDesign.secondary : MultiDesign.line))
+        stroke.setStroke()
         outer.lineWidth = selected ? 1.5 : 1
         outer.stroke()
         let preview = NSRect(x: 8, y: bounds.height - 63, width: max(1, bounds.width - 16), height: 55)
@@ -1334,6 +1494,269 @@ class MultiThemeChoiceButton: NSButton {
     }
 }
 
+
+/// Canonical 40x40 bordered theme toggle button matching sokolovmo.ru & /craft-ui:
+/// static outer hitbox, inner visual face press scale (0.97), Sun in light / Moon in dark,
+/// 220 ms icon rotation (-30° scale 0.9 → identity), and right-click system-theme menu.
+@MainActor
+class MultiThemeButton: NSButton {
+    var russian: Bool = true { didSet { refresh() } }
+    var isSystemSelected: Bool = false { didSet { refreshMenu() } }
+    var onToggle: (() -> Void)?
+    var onSelectSystem: (() -> Void)?
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+    private let faceLayer = CALayer()
+    private let borderLayer = CAShapeLayer()
+    private let focusLayer = CAShapeLayer()
+    private let iconLayer = CALayer()
+    private var lastIsDark: Bool?
+    private var systemMenuItem: NSMenuItem?
+
+    var isDark: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    override var isFlipped: Bool { true }
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+    override var intrinsicContentSize: NSSize { NSSize(width: 40, height: 40) }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame.isEmpty ? NSRect(x: 0, y: 0, width: 40, height: 40) : frame)
+        commonInit()
+    }
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        setButtonType(.momentaryChange)
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        faceLayer.masksToBounds = false
+        faceLayer.cornerRadius = MultiInterfaceMetrics.Radius.sm
+        if #available(macOS 10.15, *) { faceLayer.cornerCurve = .continuous }
+        borderLayer.fillColor = nil
+        borderLayer.lineWidth = 1
+        focusLayer.fillColor = nil
+        focusLayer.lineWidth = 1.25
+        focusLayer.lineDashPattern = [3, 2]
+        focusLayer.isHidden = true
+        iconLayer.contentsGravity = .center
+        faceLayer.addSublayer(borderLayer)
+        faceLayer.addSublayer(iconLayer)
+        faceLayer.addSublayer(focusLayer)
+        layer?.addSublayer(faceLayer)
+
+        target = self
+        action = #selector(clicked)
+
+        let context = NSMenu()
+        let item = context.addItem(withTitle: "", action: #selector(chooseSystem), keyEquivalent: "")
+        item.target = self
+        systemMenuItem = item
+        menu = context
+        refresh()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        faceLayer.frame = bounds
+        let strokeRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        borderLayer.path = CGPath(roundedRect: strokeRect, cornerWidth: MultiInterfaceMetrics.Radius.sm, cornerHeight: MultiInterfaceMetrics.Radius.sm, transform: nil)
+        let focusRect = bounds.insetBy(dx: 2.5, dy: 2.5)
+        focusLayer.path = CGPath(roundedRect: focusRect, cornerWidth: MultiInterfaceMetrics.Radius.sm - 2, cornerHeight: MultiInterfaceMetrics.Radius.sm - 2, transform: nil)
+        iconLayer.frame = bounds
+        CATransaction.commit()
+        updateVisuals(animated: false)
+    }
+
+    override func updateTrackingAreas() {
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area); tracking = area
+        super.updateTrackingAreas()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateVisuals(animated: true) }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateVisuals(animated: true) }
+    override func becomeFirstResponder() -> Bool { let ok = super.becomeFirstResponder(); updateVisuals(animated: false); return ok }
+    override func resignFirstResponder() -> Bool { let ok = super.resignFirstResponder(); updateVisuals(animated: false); return ok }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateVisuals(animated: false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        setPressedVisual(true)
+        window?.trackEvents(matching: [.leftMouseUp, .leftMouseDragged], timeout: NSEvent.foreverDuration, mode: .eventTracking) { [weak self] evt, stop in
+            guard let self, let evt else { stop.pointee = true; return }
+            let inside = self.bounds.contains(self.convert(evt.locationInWindow, from: nil))
+            self.setPressedVisual(inside)
+            if evt.type == .leftMouseUp {
+                stop.pointee = true
+                self.setPressedVisual(false)
+                if inside { self.clicked() }
+            }
+        }
+        setPressedVisual(false)
+    }
+
+    override func performClick(_ sender: Any?) {
+        guard isEnabled else { return }
+        clicked()
+    }
+
+    @objc private func clicked() {
+        if let onToggle { onToggle() }
+        playFlipAnimation()
+    }
+
+    @objc private func chooseSystem() {
+        onSelectSystem?()
+    }
+
+    private func setPressedVisual(_ pressed: Bool) {
+        guard !MultiMotion.instant else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            faceLayer.transform = CATransform3DIdentity
+            CATransaction.commit()
+            updateBackground(pressed: pressed)
+            return
+        }
+        let targetScale: CGFloat = pressed ? 0.97 : 1.0
+        let anim = CABasicAnimation(keyPath: "transform")
+        anim.fromValue = faceLayer.presentation()?.transform ?? faceLayer.transform
+        let targetTransform = CATransform3DMakeScale(targetScale, targetScale, 1)
+        anim.toValue = targetTransform
+        anim.duration = pressed ? 0.095 : 0.16
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+        faceLayer.transform = targetTransform
+        faceLayer.add(anim, forKey: "press-scale")
+        updateBackground(pressed: pressed)
+    }
+
+    func playFlipAnimation() {
+        guard !MultiMotion.instant, !MultiMotion.keyboard else { return }
+        var start = CATransform3DIdentity
+        start = CATransform3DRotate(start, -CGFloat.pi / 6, 0, 0, 1)
+        start = CATransform3DScale(start, 0.9, 0.9, 1)
+        let group = CAAnimationGroup()
+        let transform = CABasicAnimation(keyPath: "transform")
+        transform.fromValue = start
+        transform.toValue = CATransform3DIdentity
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = 0.55
+        opacity.toValue = 1.0
+        group.animations = [transform, opacity]
+        group.duration = 0.22
+        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+        iconLayer.add(group, forKey: "theme-icon-flip")
+    }
+
+    func refresh() {
+        let dark = isDark
+        let label = russian
+            ? (dark ? "тема оформления: тёмная · включить светлую" : "тема оформления: светлая · включить тёмную")
+            : (dark ? "appearance: dark · switch to light" : "appearance: light · switch to dark")
+        toolTip = label
+        setAccessibilityLabel(label)
+        refreshMenu()
+        updateVisuals(animated: lastIsDark != nil && lastIsDark != dark)
+        lastIsDark = dark
+    }
+
+    private func refreshMenu() {
+        systemMenuItem?.title = russian ? "как в системе" : "use system appearance"
+        systemMenuItem?.state = isSystemSelected ? .on : .off
+    }
+
+    private func updateBackground(pressed: Bool) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let strong = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let bg: NSColor = pressed ? MultiDesign.selected : (hovered ? MultiDesign.inset : MultiDesign.card)
+            let edge: NSColor = (window?.firstResponder === self || strong)
+                ? MultiDesign.ink
+                : (hovered ? MultiDesign.secondary.withAlphaComponent(0.42) : MultiDesign.line)
+            faceLayer.backgroundColor = bg.cgColor
+            borderLayer.strokeColor = edge.cgColor
+            borderLayer.lineWidth = (strong || window?.firstResponder === self) ? 1.25 : 1.0
+            focusLayer.strokeColor = MultiDesign.ink.cgColor
+            focusLayer.isHidden = window?.firstResponder !== self
+        }
+    }
+
+    private func updateVisuals(animated: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || MultiMotion.instant)
+        CATransaction.setAnimationDuration(0.10)
+        updateBackground(pressed: false)
+        let dark = isDark
+        let symbol = dark ? "moon" : "sun.max"
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))?
+                .withSymbolConfiguration(.init(paletteColors: [MultiDesign.ink])) {
+                let targetSize = NSSize(width: 40, height: 40)
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                           pixelsWide: Int(targetSize.width * scale),
+                                           pixelsHigh: Int(targetSize.height * scale),
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)
+                if let rep {
+                    rep.size = targetSize
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                    let rect = MultiDesign.symbolRect(size: image.size, center: NSPoint(x: 20, y: 20), extent: 18)
+                    image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                    iconLayer.contents = rep.cgImage
+                    iconLayer.contentsScale = scale
+                }
+            }
+        }
+        CATransaction.commit()
+    }
+}
+
+struct MultiThemeButtonView: NSViewRepresentable {
+    let russian: Bool
+    let isSystemSelected: Bool
+    let onToggle: () -> Void
+    let onSelectSystem: () -> Void
+
+    func makeNSView(context: Context) -> MultiThemeButton {
+        let button = MultiThemeButton(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
+        button.russian = russian
+        button.isSystemSelected = isSystemSelected
+        button.onToggle = onToggle
+        button.onSelectSystem = onSelectSystem
+        return button
+    }
+    func updateNSView(_ view: MultiThemeButton, context: Context) {
+        view.russian = russian
+        view.isSystemSelected = isSystemSelected
+        view.onToggle = onToggle
+        view.onSelectSystem = onSelectSystem
+        view.refresh()
+    }
+}
 
 struct MultiThemeChoiceView: NSViewRepresentable {
     let value: String

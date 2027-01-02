@@ -40,9 +40,9 @@ and lets you decide when automatic correction should step aside.
 <sub>A 10-second product demo. <a href="https://sokolovmo.ru/multiswitcher/#video">watch the full video with sound</a>.</sub>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/interface-audit-2026-11-06/final-matrix/dark-0.png">
-  <source media="(prefers-color-scheme: light)" srcset="design/interface-audit-2026-11-06/final-matrix/light-0.png">
-  <img src="design/interface-audit-2026-11-06/final-matrix/light-0.png" alt="MultiSwitcher settings with layout shortcuts and macOS permission status, shown in Russian" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/screenshot-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshot-light.png">
+  <img src=".github/assets/screenshot-light.png" alt="MultiSwitcher settings with layout shortcuts, theme toggle, and macOS permission status, shown in Russian" width="820">
 </picture>
 
 <sub>Settings captured during interface validation. Appearance follows your selected theme.</sub>
